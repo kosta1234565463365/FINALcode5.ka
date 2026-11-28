@@ -1,251 +1,106 @@
-# bot/handlers/tester.py v1.0
-# Панель полевого тестировщика: начало теста, задания, отчёты.
-
+# bot/handlers/tester.py v1.0 CANON — роль «Полевой тестировщик»: задания / свободное тестирование / статистика
+from datetime import datetime
 from aiogram import Router, F
-from aiogram.types import Message, CallbackQuery
-from aiogram.utils.keyboard import InlineKeyboardBuilder
+from aiogram.types import CallbackQuery
 from aiogram.fsm.context import FSMContext
-from aiogram.fsm.state import State, StatesGroup
 
-from core.db import get_conn, get_user
-from bot import keyboards as kb
+from core import db
+from core import config as cfg
+from bot import keyboards as kb, cards
+from bot.handlers.start import role_of
+from bot.handlers import testing as TST
+from utils import geo
 
 router = Router()
 
-
-class TSDStates(StatesGroup):
-    """Состояния анкеты ТСД: цена → остаток → тип ценника."""
-    price = State()
-    stock = State()
-    tag_type = State()
-
-
-# Хранилище текущего теста в RAM (сбрасывается при рестарте бота)
-_active_tests = {}  # user_id -> {store_id, plu_list, current_idx, session_id}
-
+def _ok(cb): return role_of(cb.from_user.id) in ("tester", "owner", "admin")
 
 @router.callback_query(F.data == "tester:start")
-async def start_test(c: CallbackQuery, state: FSMContext):
-    """Начать полевой тест: выбор магазина."""
-    conn = get_conn()
-    stores = conn.execute(
-        "SELECT store_id, address FROM stores WHERE status='active' LIMIT 10"
-    ).fetchall()
-    conn.close()
+async def tstart(cb: CallbackQuery):
+    if not _ok(cb): await cb.answer("Нет доступа", show_alert=True); return
+    await cb.message.edit_text("🧾 Начать тестирование:", reply_markup=kb.tester_start_kb()); await cb.answer()
 
-    if not stores:
-        await c.message.edit_text("🧪 Нет активных магазинов для теста.", reply_markup=kb.back_to_main())
-        await c.answer(); return
-
-    b = InlineKeyboardBuilder()
-    for s in stores:
-        b.button(text=f"🏬 {s['address']}", callback_data=f"tester:store:{s['store_id']}")
-    b.button(text="⬅️ В меню", callback_data="main:back")
-    b.adjust(1)
-    await c.message.edit_text("🧪 Выбери магазин для проверки:", reply_markup=b.as_markup())
-    await c.answer()
-
-
-@router.callback_query(F.data.startswith("tester:store:"))
-async def select_store(c: CallbackQuery, state: FSMContext):
-    """Выбран магазин — показываем список скидок для проверки."""
-    sid = c.data.split(":")[2]
-    conn = get_conn()
-    # Берём топ-10 скидок из этого магазина за последние 24 часа
-    rows = conn.execute("""
-        SELECT p.plu, pr.name, p.price, p.regular, p.discount_pct, p.stock
-        FROM prices p
-        JOIN products pr ON pr.plu = p.plu
-        WHERE p.store_id = ? AND p.stock > 0 AND p.regular > p.price
-        ORDER BY p.discount_pct DESC LIMIT 10
-    """, (sid,)).fetchall()
-    conn.close()
-
-    if not rows:
-        await c.message.edit_text("🧪 В этом магазине нет активных скидок.", reply_markup=kb.back_to_main())
-        await c.answer(); return
-
-    # Создаём сессию теста
-    conn = get_conn()
-    cur = conn.execute("""
-        INSERT INTO tester_sessions (tester_id, store_id, started_at, total_items)
-        VALUES (?, ?, ?, ?)
-    """, (c.from_user.id, sid, int(__import__('time').time()), len(rows)))
-    session_id = cur.lastrowid
-    conn.commit(); conn.close()
-
-    _active_tests[c.from_user.id] = {
-        "store_id": sid,
-        "plu_list": [dict(r) for r in rows],
-        "current_idx": 0,
-        "session_id": session_id,
-    }
-
-    await state.set_state(TSDStates.price)
-    await _send_next_item(c.message, c.from_user.id)
-    await c.answer()
-
-
-async def _send_next_item(msg, user_id: int):
-    """Отправляем следующий товар для проверки."""
-    test = _active_tests.get(user_id)
-    if not test or test["current_idx"] >= len(test["plu_list"]):
-        await msg.answer("✅ Все товары проверены! Отчёт сохранён.", reply_markup=kb.back_to_main())
-        if user_id in _active_tests:
-            del _active_tests[user_id]
-        return
-
-    item = test["plu_list"][test["current_idx"]]
-    text = (
-        f"🧾 <b>Проверка {test['current_idx'] + 1}/{len(test['plu_list'])}</b>\n\n"
-        f"📦 <b>{item['name']}</b>\n"
-        f"💰 Цена API: <b>{item['price']:.0f} ₽</b> (было {item['regular']:.0f} ₽)\n"
-        f"📉 Скидка: -{item['discount_pct']:.0f}%\n"
-        f"📊 Остаток API: {item['stock']:.0f} шт.\n\n"
-        f"👉 Введи реальную цену с прайс-чекера:"
-    )
-    await msg.answer(text)
-
-
-@router.message(TSDStates.price)
-async def input_price(m: Message, state: FSMContext):
-    """Пользователь ввёл реальную цену."""
-    try:
-        real_price = float(m.text.replace(",", ".").strip())
-    except ValueError:
-        await m.answer("❌ Неверный формат. Введи число (например, 150 или 150.50):")
-        return
-
-    test = _active_tests.get(m.from_user.id)
-    if not test:
-        await m.answer("⚠️ Тест не найден. Начни заново.", reply_markup=kb.back_to_main())
-        await state.clear(); return
-
-    test["real_price"] = real_price
-    await state.set_state(TSDStates.stock)
-
-    item = test["plu_list"][test["current_idx"]]
-    await m.answer(
-        f"✅ Цена записана: {real_price:.0f} ₽\n\n"
-        f"👉 Теперь введи реальный остаток на полке (число):"
-    )
-
-
-@router.message(TSDStates.stock)
-async def input_stock(m: Message, state: FSMContext):
-    """Пользователь ввёл реальный остаток."""
-    try:
-        real_stock = int(m.text.strip())
-    except ValueError:
-        await m.answer("❌ Неверный формат. Введи целое число (например, 5):")
-        return
-
-    test = _active_tests.get(m.from_user.id)
-    if not test:
-        await m.answer("⚠️ Тест не найден. Начни заново.", reply_markup=kb.back_to_main())
-        await state.clear(); return
-
-    test["real_stock"] = real_stock
-    await state.set_state(TSDStates.tag_type)
-
-    b = InlineKeyboardBuilder()
-    b.button(text="🏷 Обычный", callback_data="tag:normal")
-    b.button(text="🔥 Акционный", callback_data="tag:promo")
-    b.button(text="⚠️ Ошибочный", callback_data="tag:error")
-    b.adjust(1)
-    await m.answer(
-        f"✅ Остаток записан: {real_stock} шт.\n\n"
-        f"👉 Выбери тип ценника:",
-        reply_markup=b.as_markup()
-    )
-
-
-@router.callback_query(F.data.startswith("tag:"), TSDStates.tag_type)
-async def input_tag(c: CallbackQuery, state: FSMContext):
-    """Пользователь выбрал тип ценника — сохраняем отчёт."""
-    tag_type = c.data.split(":")[1]
-    test = _active_tests.get(c.from_user.id)
-    if not test:
-        await c.message.edit_text("⚠️ Тест не найден.", reply_markup=kb.back_to_main())
-        await state.clear(); await c.answer(); return
-
-    item = test["plu_list"][test["current_idx"]]
-
-    # Сохраняем отчёт в БД
-    conn = get_conn()
-    conn.execute("""
-        INSERT INTO tester_reports
-        (session_id, plu, api_price, tsd_price, real_stock, promo_type, ts)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-    """, (
-        test["session_id"],
-        item["plu"],
-        item["price"],
-        test["real_price"],
-        test["real_stock"],
-        tag_type,
-        int(__import__('time').time()),
-    ))
-    conn.commit(); conn.close()
-
-    # Переходим к следующему товару
-    test["current_idx"] += 1
-    await state.clear()
-    await c.message.edit_text("✅ Отчёт сохранён!")
-    await _send_next_item(c.message, c.from_user.id)
-    await c.answer()
-
+@router.callback_query(F.data == "tester:free")
+async def tfree(cb: CallbackQuery):
+    await TST.gmain(cb)  # свободное тестирование = общий раздел «Тестирование»
 
 @router.callback_query(F.data == "tester:tasks")
-async def my_tasks(c: CallbackQuery):
-    """Мои задания — список активных сессий."""
-    conn = get_conn()
-    rows = conn.execute("""
-        SELECT ts.id, s.address, ts.started_at, ts.total_items, ts.errors_found
-        FROM tester_sessions ts
-        JOIN stores s ON s.store_id = ts.store_id
-        WHERE ts.tester_id = ? AND ts.finished_at IS NULL
-        ORDER BY ts.started_at DESC LIMIT 10
-    """, (c.from_user.id,)).fetchall()
-    conn.close()
-
+async def ttasks(cb: CallbackQuery):
+    if not _ok(cb): await cb.answer("Нет доступа", show_alert=True); return
+    c = db.get_conn()
+    rows = c.execute("""SELECT a.*, s.address, s.city FROM tester_assignments a
+        LEFT JOIN stores s ON s.store_id=a.store_id
+        WHERE a.assigned_to=? AND a.status='open' ORDER BY a.store_id, a.id""", (cb.from_user.id,)).fetchall()
+    c.close()
     if not rows:
-        await c.message.edit_text("📋 Нет активных заданий.", reply_markup=kb.back_to_main())
-        await c.answer(); return
+        await cb.message.edit_text("📋 Моих заданий сейчас нет.", reply_markup=kb.back("tester:start")); await cb.answer(); return
+    lines, btns = ["📋 МОИ ЗАДАНИЯ (сначала адрес, потом что проверить):"], []
+    last_store = None
+    for a in rows:
+        if a["store_id"] != last_store:
+            lines.append(f"\n🏪 {a['city'] or ''} {a['address'] or a['store_id']}\n   {geo.maps_url(a['address'] or '', 0, 0) if a['address'] else ''}")
+            last_store = a["store_id"]
+        if a["ticket_type"] == "deal":
+            c = db.get_conn(); p = c.execute("SELECT name FROM products WHERE plu=?", (a["source_id"],)).fetchone(); c.close()
+            lines.append(f"   • скидка: {p['name'] if p else a['source_id']}")
+        elif a["ticket_type"] == "error":
+            c = db.get_conn(); e = c.execute("SELECT name,text FROM user_errors WHERE id=?", (a["source_id"],)).fetchone(); c.close()
+            lines.append(f"   • обращение: {e['name'] if e else ''} — {e['text'] if e else ''}")
+        else:
+            lines.append("   • задание: свободный текст (см. сообщение от владельца/админа)")
+        btns.append((f"▶ Открыть #{a['id']}", f"tester:open:{a['id']}"))
+    btns.append(("🔙 Назад", "tester:start"))
+    await cb.message.edit_text("\n".join(lines), reply_markup=kb._kb(btns)); await cb.answer()
 
-    lines = ["📋 <b>Твои задания:</b>\n"]
-    for r in rows:
-        lines.append(f"• {r['address']} — начато {r['total_items']} проверок")
-    await c.message.edit_text("\n".join(lines), reply_markup=kb.back_to_main())
-    await c.answer()
+@router.callback_query(F.data.startswith("tester:open:"))
+async def topen(cb: CallbackQuery, state: FSMContext):
+    aid = int(cb.data.split(":")[2])
+    c = db.get_conn()
+    a = c.execute("SELECT * FROM tester_assignments WHERE id=? AND assigned_to=?", (aid, cb.from_user.id)).fetchone()
+    c.close()
+    if not a: await cb.answer("Задание не найдено", show_alert=True); return
+    if a["ticket_type"] == "task":
+        await cb.message.answer("📝 Это текстовое задание — выполни и отметь в отчёте."); await cb.answer(); return
+    # deal / error → карточка товара и старт сверки ТСД (общий FSM из testing.py)
+    if a["ticket_type"] == "deal":
+        c = db.get_conn()
+        d = c.execute("""SELECT d.*, pr.name, pr.img_url FROM deals d JOIN products pr ON pr.plu=d.plu
+            WHERE d.store_id=? AND d.plu=?""", (a["store_id"], a["source_id"])).fetchone()
+        c.close()
+        if not d: await cb.answer("Скидка уже неактивна", show_alert=True); return
+        row = dict(d)
+    else:
+        c = db.get_conn()
+        e = c.execute("SELECT * FROM user_errors WHERE id=?", (a["source_id"],)).fetchone()
+        p = db.last_price(e["store_id"], e["plu"]) if e["store_id"] and e["plu"] else None
+        c.close()
+        if not p: await cb.answer("Нет данных товара", show_alert=True); return
+        row = dict(p); row["name"] = e["name"] or p["name"]; row["img_url"] = row.get("img_url") or ""
+    sid = row["store_id"]
+    c = db.get_conn()
+    cur = c.execute("INSERT INTO tester_sessions (tester_id,store_id,started_at) VALUES(?,?,?)", (cb.from_user.id, sid, db.now_ts()))
+    ses = cur.lastrowid; c.commit(); c.close()
+    TST._SESS[cb.from_user.id] = ses
+    TST._CURR[cb.from_user.id] = row
+    txt = cards.tester_card(row["name"], row["stock"], row["regular"], row["price"], "неизвестно", row["promo_type"] or "нет", row["plu"])
+    mk = kb.tester_card_kb(row["plu"])
+    if row.get("img_url"): await cb.message.answer_photo(row["img_url"], caption=txt, reply_markup=mk)
+    else: await cb.message.answer(txt, reply_markup=mk)
+    await state.set_state(TST.G.tsd)
+    await cb.message.answer("Введите цену с ТСД в формате 100.99", reply_markup=kb.tsd_kb())
+    await cb.answer()
 
-
-@router.callback_query(F.data == "tester:reports")
-async def my_reports(c: CallbackQuery):
-    """Мои отчёты — последние 10 проверок."""
-    conn = get_conn()
-    rows = conn.execute("""
-        SELECT tr.plu, pr.name, tr.api_price, tr.tsd_price, tr.real_stock, tr.promo_type, tr.ts
-        FROM tester_reports tr
-        JOIN products pr ON pr.plu = tr.plu
-        JOIN tester_sessions ts ON ts.id = tr.session_id
-        WHERE ts.tester_id = ?
-        ORDER BY tr.ts DESC LIMIT 10
-    """, (c.from_user.id,)).fetchall()
-    conn.close()
-
-    if not rows:
-        await c.message.edit_text("📤 Нет отправленных отчётов.", reply_markup=kb.back_to_main())
-        await c.answer(); return
-
-    lines = ["📤 <b>Последние отчёты:</b>\n"]
-    for r in rows:
-        diff = r["tsd_price"] - r["api_price"]
-        sign = "+" if diff > 0 else ""
-        lines.append(
-            f"• {r['name'][:30]}\n"
-            f"  API: {r['api_price']:.0f} ₽ | ТСД: {r['tsd_price']:.0f} ₽ ({sign}{diff:.0f})\n"
-            f"  Остаток: {r['real_stock']} шт. | Тип: {r['promo_type']}\n"
-        )
-    await c.message.edit_text("\n".join(lines), reply_markup=kb.back_to_main())
-    await c.answer()
+@router.callback_query(F.data == "tester:stats")
+async def tstats(cb: CallbackQuery):
+    if not _ok(cb): await cb.answer("Нет доступа", show_alert=True); return
+    c = db.get_conn()
+    rs = c.execute("SELECT * FROM tester_sessions WHERE tester_id=? ORDER BY id DESC LIMIT 10", (cb.from_user.id,)).fetchall()
+    tot = c.execute("SELECT COALESCE(SUM(total_items),0) i, COALESCE(SUM(errors_found),0) e, COUNT(*) c FROM tester_sessions WHERE tester_id=?", (cb.from_user.id,)).fetchone()
+    c.close()
+    acc = (1 - tot["e"] / tot["i"]) * 100 if tot["i"] else 100
+    lines = [f"📊 МОЯ СТАТИСТИКА\nточек: {tot['c']} | товаров: {tot['i']} | ошибок: {tot['e']} | точность ТСД: {acc:.1f}%\n\nПоследние сессии:"]
+    for r in rs:
+        ratio = (r["errors_found"] / r["total_items"] * 100) if r["total_items"] else 0
+        when = datetime.fromtimestamp(r["started_at"], cfg.MSK).strftime("%d.%m %H:%M")
+        lines.append(f"• {when} | {r['store_id']} | {r['errors_found']}/{r['total_items']} ({ratio:.0f}%) {'💥' if ratio >= 20 else '🟢'}")
+    await cb.message.edit_text("\n".join(lines), reply_markup=kb.back("main:back")); await cb.answer()
