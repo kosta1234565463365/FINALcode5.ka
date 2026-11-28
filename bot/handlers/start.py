@@ -1,66 +1,147 @@
-# bot/handlers/start.py v1.1
-# /start: регистрация, определение роли, показ меню.
-# Приоритет роли: staff (назначенная персонально) > users.role (базовая).
-
+# bot/handlers/start.py v2.0 CANON — /start, роли, онбординг, оплата (ручной режим)
+import re
+from datetime import datetime
 from aiogram import Router, F
-from aiogram.types import Message, CallbackQuery
 from aiogram.filters import CommandStart
+from aiogram.types import Message, CallbackQuery
+from aiogram.fsm.context import FSMContext
 
-from core.db import upsert_user, get_conn, get_user
+from core import db
+from core import config as cfg
 from bot import keyboards as kb
+from bot import fsm
 
 router = Router()
+CITIES = ["Москва", "Санкт-Петербург", "Новосибирск", "Екатеринбург", "Казань", "Нижний Новгород"]
+DEEP = re.compile(r"^(ref|post)_([A-Za-z0-9_-]{1,64})$")
+PAY_TEXT = ("💳 Оплата (ручной режим):\nСумма: <b>{sum} ₽</b>\nПереведи по СБП / на карту: +7 900 000-00-00 (владелец)\n"
+            "В комментарии укажи свой ID: <code>{uid}</code>\nПлатёж встал в очередь — подтверждает только владелец.\n"
+            "📬 Чек и доступ придут сразу после подтверждения.")
 
+def _seed_tariffs():
+    c = db.get_conn()
+    if not c.execute("SELECT COUNT(*) c FROM tariffs").fetchone()["c"]:
+        now = db.now_ts()
+        for name, price, days, ms, mr in (("🥉 Базовый", 299, 30, 15, 5),
+                                          ("🔥 Хит 3 мес.", 799, 90, 50, 10),
+                                          ("👑 Год безлимит", 2499, 365, 9999, 9999)):
+            c.execute("""INSERT INTO tariffs (name,price_rub,duration_days,max_stores,max_radars,is_active,version,created_at)
+                VALUES(?,?,?,?,?,1,1,?)""", (name, price, days, ms, mr, now))
+        c.commit()
+    c.close()
 
-def get_role(user_id: int) -> str:
-    """Сначала смотрим staff (активная персональная роль).
-    Если нет — берём users.role. Если и там пусто — 'user'."""
-    conn = get_conn()
-    row = conn.execute(
-        "SELECT role FROM staff WHERE user_id=? AND is_active=1", (user_id,)
-    ).fetchone()
-    conn.close()
-    if row:
-        return row["role"]
-    u = get_user(user_id)
-    if u and u["role"] and u["role"] != "user":
-        return u["role"]
-    return "user"
+def role_of(uid: int) -> str:
+    if uid == cfg.owner_id(): return "owner"
+    st = db.get_staff(uid)
+    return st["role"] if st else "user"
 
+async def _panel(bot, uid, text, markup):
+    u = db.get_user(uid)
+    mid = u["panel_msg_id"] if u else None
+    if mid:
+        try:
+            await bot.edit_message_text(text, chat_id=uid, message_id=mid, reply_markup=markup)
+            return mid
+        except Exception:
+            try: await bot.delete_message(uid, mid)
+            except Exception: pass
+    m = await bot.send_message(uid, text, reply_markup=markup)
+    db.set_user_field(uid, "panel_msg_id", m.message_id)
+    return m.message_id
 
-def menu_for_role(role: str):
-    return {
-        "owner": kb.owner_main_menu,
-        "admin": kb.admin_main_menu,
-        "tester": kb.tester_main_menu,
-        "operator": kb.operator_main_menu,
-        "accountant": kb.accountant_main_menu,
-    }.get(role, kb.user_main_menu)()
+async def show_main(bot, uid, state=None):
+    if state: await state.clear()
+    role = role_of(uid); u = db.get_user(uid)
+    if role == "owner":
+        c = db.get_conn(); n = c.execute("SELECT COUNT(*) c FROM owner_alerts WHERE acknowledged=0").fetchone()["c"]; c.close()
+        await _panel(bot, uid, "👨‍💼 Панель владельца.", kb.main_menu("owner", unread=n))
+    elif role == "admin":
+        await _panel(bot, uid, "🛡 Панель администратора.", kb.main_menu("admin"))
+    elif role == "tester":
+        await _panel(bot, uid, "🧾 Панель полевого тестировщика.", kb.main_menu("tester"))
+    elif role == "operator":
+        st = db.get_staff(uid)
+        await _panel(bot, uid, "🎧 Панель оператора поддержки.", kb.main_menu("operator", on_shift=bool(st and st["on_shift"])))
+    elif role == "accountant":
+        await _panel(bot, uid, "💼 Панель бухгалтера.", kb.main_menu("accountant"))
+    elif role == "sim":
+        await _panel(bot, uid, "🎭 Меню симуляции: скидки приходят только из симулятора.", kb.main_menu("user"))
+    else:
+        muted = bool(u and (u["is_mute"] or u["is_muted"]))
+        await _panel(bot, uid, "👋 Привет! Я слежу за скидками «Пятёрочки».\nВыбери раздел:", kb.main_menu("user", muted=muted))
 
+def _tariffs_kb():
+    c = db.get_conn()
+    rows = c.execute("SELECT * FROM tariffs WHERE is_active=1 ORDER BY price_rub").fetchall(); c.close()
+    return kb._kb([(f"{r['name']} — {r['price_rub']}₽ / {r['duration_days']} дн.", f"onb:tar:{r['id']}") for r in rows] or
+                  [("😕 Тарифы скоро появятся", "onb:noop")])
 
-WELCOME = {
-    "owner": "👑 Панель владельца.",
-    "admin": "🛠 Панель администратора.",
-    "tester": "🧾 Панель полевого тестировщика.",
-    "operator": "🎧 Панель оператора поддержки.",
-    "accountant": "💰 Панель бухгалтера.",
-    "user": "👋 Привет! Я слежу за скидками «Пятёрочки».\nВыбери раздел:",
-}
-
+async def _buy(bot, uid, tid):
+    c = db.get_conn(); t = c.execute("SELECT * FROM tariffs WHERE id=?", (tid,)).fetchone(); c.close()
+    if not t: return
+    u = db.get_user(uid)
+    amount = t["price_rub"]
+    c = db.get_conn()
+    first = not c.execute("SELECT COUNT(*) c FROM payments WHERE user_id=? AND status!='refunded'", (uid,)).fetchone()["c"]
+    if first and u and u["ref_by"]:
+        amount = round(amount * (1 - cfg.REF_DISCOUNT))
+    cur = c.execute("INSERT INTO payments (user_id,tariff_id,amount_rub,payment_method,status,created_at) VALUES(?,?,?,'manual','pending',?)",
+                    (uid, tid, amount, db.now_ts())); pid = cur.lastrowid; c.commit(); c.close()
+    await bot.send_message(uid, PAY_TEXT.format(sum=amount, uid=uid),
+                           reply_markup=kb._kb([("✅ Я оплатил", f"pay:done:{pid}")]))
 
 @router.message(CommandStart())
-async def cmd_start(m: Message):
-    upsert_user(
-        m.from_user.id,
-        m.from_user.username or "",
-        m.from_user.full_name or "",
-    )
-    role = get_role(m.from_user.id)
-    await m.answer(WELCOME.get(role, WELCOME["user"]), reply_markup=menu_for_role(role))
+async def cmd_start(m: Message, state: FSMContext):
+    uid = m.from_user.id
+    db.upsert_user(uid, m.from_user.username or "", m.from_user.full_name or "")
+    _seed_tariffs()
+    parts = (m.text or "").split()
+    if len(parts) > 1:
+        mm = DEEP.match(parts[1])
+        if mm:
+            kind, val = mm.group(1), mm.group(2)
+            c = db.get_conn()
+            if kind == "ref":
+                rid = int(val) if val.isdigit() else 0
+                u0 = db.get_user(uid)
+                if rid and rid != uid and u0 and not u0["ref_by"]:
+                    c.execute("UPDATE users SET ref_by=? WHERE user_id=?", (rid, uid))
+                    c.execute("INSERT OR IGNORE INTO referrals (referrer_id,referred_id,bonus_rub,created_at) VALUES(?,?,30,?)", (rid, uid, db.now_ts()))
+            else:
+                c.execute("INSERT INTO post_clicks (post_id,user_id,clicked_at) VALUES(?,?,?)", (int(val) if val.isdigit() else 0, uid, db.now_ts()))
+            c.commit(); c.close()
+    role = role_of(uid)
+    if role != "user":
+        await show_main(m.bot, uid, state); return
+    u = db.get_user(uid); now = db.now_ts()
+    if (u["active_until"] or 0) > now:
+        await show_main(m.bot, uid, state); return
+    if not u["city"]:
+        await state.set_state(fsm.Onboard.city)
+        await m.answer("🏙 Выберите город:", reply_markup=kb._kb([(c_, f"onb:city:{c_}") for c_ in CITIES]))
+        return
+    await state.set_state(fsm.Onboard.tariff)
+    await m.answer("📢 Объявление для вашего города скоро появится.\n💳 Выберите тариф:", reply_markup=_tariffs_kb())
 
+@router.callback_query(F.data.startswith("onb:city:"))
+async def onb_city(cb: CallbackQuery, state: FSMContext):
+    city = cb.data.split(":", 2)[2]
+    db.set_user_field(cb.from_user.id, "city", city)
+    await state.set_state(fsm.Onboard.tariff)
+    await cb.message.edit_text("📢 Объявление для вашего города скоро появится.\n💳 Выберите тариф:", reply_markup=_tariffs_kb())
+    await cb.answer()
 
-@router.callback_query(F.data == "main:back")
-async def back_to_menu(c: CallbackQuery):
-    role = get_role(c.from_user.id)
-    await c.message.edit_text("Главное меню:", reply_markup=menu_for_role(role))
-    await c.answer()
+@router.callback_query(F.data.startswith("onb:tar:"))
+async def onb_tar(cb: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await _buy(cb.bot, cb.from_user.id, int(cb.data.split(":")[2]))
+    await cb.answer()
+
+@router.callback_query(F.data == "onb:noop")
+async def noop(cb: CallbackQuery):
+    await cb.answer()
+
+@router.callback_query(F.data.startswith("pay:done:"))
+async def pay_done(cb: CallbackQuery):
+    await cb.message.edit_reply_markup(reply_markup=None)
+    await cb.answer("⏳ Оплата в очереди: владелец подтвердит, после этого придут чек и доступ.", show_alert=True)
