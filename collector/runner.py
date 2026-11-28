@@ -1,4 +1,4 @@
-# collector/runner.py v2.0 CANON — волны, задачи, статусы, очистка, бэкап, watchdog
+# collector/runner.py v2.1 CANON — волны, задачи (+ping), барьер, статусы, очистка, бэкап, watchdog
 import time, logging, sys, zipfile, hashlib
 from datetime import datetime
 from pathlib import Path
@@ -24,7 +24,7 @@ def full_stores():
             SELECT us.store_id FROM user_stores us JOIN users u ON u.user_id=us.user_id
             WHERE u.active_until > ?)""", (db.now_ts(),)).fetchall()
     c.close()
-    if not rows:  # пока нет платных подписок — опрашиваем активные точки сети (тест)
+    if not rows:
         rows = db.stores_by_status("active") + db.stores_by_status("expected")
     return [(r["store_id"], r["address"]) for r in rows]
 
@@ -33,7 +33,6 @@ def full_pass(f):
     if not stores:
         logger.warning("[Runner] нет магазинов"); return 0
     total = 0
-    logger.info(f"[Runner] полный проход: {len(stores)}")
     for sid, addr in stores:
         try:
             n, ok = f.scan_store(sid); total += n
@@ -44,8 +43,7 @@ def full_pass(f):
 
 def point_pass(f):
     c = db.get_conn()
-    rows = c.execute("""SELECT store_id, plu FROM deals
-        WHERE status IN ('active','paused_stock') AND last_ts >= ?""", (db.now_ts() - 36 * 3600,)).fetchall()
+    rows = c.execute("SELECT store_id, plu FROM deals WHERE status IN ('active','paused_stock') AND last_ts >= ?", (db.now_ts() - 36 * 3600,)).fetchall()
     c.close()
     by = {}
     for r in rows: by.setdefault(r["store_id"], []).append(r["plu"])
@@ -54,8 +52,7 @@ def point_pass(f):
     for sid, pl in by.items():
         try:
             s = f.check_specific_plu(sid, pl)
-            logger.info(f"[Runner] {sid}: найдено {s['found_in_catalog']}/{s['total']}, "
-                        f"скидка {s['updated_with_discount']}, без {s['skipped_no_discount']}, пропало {s['missing_in_catalog']}")
+            logger.info(f"[Runner] {sid}: найдено {s['found_in_catalog']}/{s['total']}, скидка {s['updated_with_discount']}, без {s['skipped_no_discount']}, пропало {s['missing_in_catalog']}")
         except Exception as e:
             logger.error(f"[Runner] {sid}: {e}")
 
@@ -74,10 +71,10 @@ def status_maintenance(f):
                 if not f.ping_store(s["store_id"]):
                     db.set_store_status(s["store_id"], "alarm", "system", None, "ожидающий: нет ответа на пинг")
     for s in db.stores_by_status("alarm"):
-        f.ping_store(s["store_id"])  # диагностика; выход из будильника только вручную «Обработан»
+        f.ping_store(s["store_id"])
         c = db.get_conn()
-        n = c.execute("""SELECT COUNT(*) c FROM store_status_history WHERE store_id=? AND to_status='alarm'
-            AND ts>=?""", (s["store_id"], now - CHRONIC_DAYS * 86400)).fetchone()["c"]
+        n = c.execute("SELECT COUNT(*) c FROM store_status_history WHERE store_id=? AND to_status='alarm' AND ts>=?",
+                      (s["store_id"], now - CHRONIC_DAYS * 86400)).fetchone()["c"]
         c.close()
         if n >= CHRONIC_COUNT and s["chronic_count"] < n:
             c = db.get_conn(); c.execute("UPDATE stores SET chronic_count=? WHERE store_id=?", (n, s["store_id"])); c.commit(); c.close()
@@ -93,6 +90,9 @@ def run_tasks(f):
             f.check_specific_plu(p.get("store_id", ""), p.get("plus", []))
         elif t["task_type"] == "add_store":
             f.scan_store(p.get("store_id", ""))
+        elif t["task_type"] == "ping":
+            okp = f.ping_store(p.get("store_id", ""))
+            db.sset(f"ping:{p.get('store_id')}", "1" if okp else "0")
         tasks.finish(t["id"], True)
     except Exception as e:
         logger.error(f"[Runner] task {t['id']}: {e}"); tasks.finish(t["id"], False)
@@ -119,7 +119,7 @@ def backup_job():
 def main():
     db.init_schema()
     scheduler.ensure_today_schedule()
-    logger.info("=== 5ka-collector v2 запущен ===")
+    logger.info("=== 5ka-collector v2.1 запущен ===")
     bm = BrowserManager(); f = Fetcher(bm)
     last_cleanup = last_backup = last_maint = ""
     empty_streak = 0
@@ -136,6 +136,8 @@ def main():
                 except Exception as e: logger.error(f"[Runner] maint: {e}")
                 last_maint = hm
             run_tasks(f)
+            if db.sget("call_barrier", "0") == "1":      # барьер массового прозвона
+                time.sleep(5); continue
             if scheduler.is_sleep_window():
                 if bm._is_alive: bm.stop()
                 time.sleep(60); continue
