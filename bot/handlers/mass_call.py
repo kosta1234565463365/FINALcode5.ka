@@ -1,7 +1,7 @@
-# bot/handlers/mass_call.py v1.0 CANON — прозвон: барьер, бегущая строка, сводка, ТОП-3, смена процента
+# bot/handlers/mass_call.py v1.1 CANON — прозвон: барьер, бегущая строка, сводка, ТОП-3, смена процента
 import asyncio, json
 from aiogram import Router, F
-from aiogram.types import CallbackQuery
+from aiogram.types import CallbackQuery, Message
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StateFilter
 from core import db, tasks
@@ -28,11 +28,10 @@ def _summary(city, pct):
         per_store[d["store"]]["n"] += 1
         per_store[d["store"]]["max"] = max(per_store[d["store"]]["max"], p)
     nstores = len(per_store) or 1
-    st = {r["status"]: r["c"] for r in db._q("SELECT status, COUNT(*) c FROM stores WHERE city=? GROUP BY status", city)} if hasattr(db, "_q") else {}
     c = db.get_conn()
-    st = {r["status"]: r["c"] for r in c.execute("SELECT status, COUNT(*) c FROM stores WHERE city=? GROUP BY status", (city,)).fetchall()
-          }
-    total_stores = c.execute("SELECT COUNT(*) c FROM stores WHERE city=?", (city,)).fetchone()["c"]; c.close()
+    st = {r["status"]: r["c"] for r in c.execute("SELECT status, COUNT(*) c FROM stores WHERE city=? GROUP BY status", (city,)).fetchall()}
+    total_stores = c.execute("SELECT COUNT(*) c FROM stores WHERE city=?", (city,)).fetchone()["c"]
+    c.close()
     top = sorted(per_store.items(), key=lambda kv: -kv[1]["n"])[:3]
     lines = [f"📊 ИТОГИ МАССОВОГО ПРОЗВОНА ({total_stores} магазинов {city})", f"ПРОЦЕНТ: {pct}",
              f"🟢 Рабочих: {st.get('active', 0) + st.get('expected', 0)} | 💥 Сломанных/пустых: {st.get('broken', 0)} | ⏰ Будильники: {st.get('alarm', 0)}",
