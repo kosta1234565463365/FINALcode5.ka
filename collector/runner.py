@@ -1,193 +1,172 @@
-# collector/runner.py v1.1
-# Главный цикл коллектора: волны через scheduler, режимы через fetcher.
-# Волна 1 (07:00) = полный проход всех активных магазинов.
-# Волна 2 (08:00) = точечная проверка только скидочных PLU из 07:00 + вчера.
-# Остальные волны = полный проход.
-# Ночью = очистка базы старше 21 дня.
-
-import time
-import logging
-import sys
-from datetime import datetime, timezone, timedelta
+# collector/runner.py v2.0 CANON — волны, задачи, статусы, очистка, бэкап, watchdog
+import time, logging, sys, zipfile, hashlib
+from datetime import datetime
 from pathlib import Path
-
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core.db import init_schema, get_conn
+from core import db, tasks, notify
+from core.config import (MSK, BASE_DIR, CLEANUP_TIME, CLEANUP_DAYS, BACKUP_TIME,
+                         WATCHDOG_EMPTY, ACTIVE_NODATA_DAYS, EXPECTED_PING_DAYS,
+                         CHRONIC_COUNT, CHRONIC_DAYS)
 from collector.browser import BrowserManager
 from collector.fetcher import Fetcher
-from collector.scheduler import (
-    seconds_until_next_wave,
-    get_next_wave,
-    mark_wave_executed,
-)
+from collector import scheduler, baselines
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
-)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(levelname)s: %(message)s")
 logger = logging.getLogger("runner")
-MSK = timezone(timedelta(hours=3))
 
+def _now(): return datetime.now(MSK)
 
-def now_ts() -> int:
-    return int(datetime.now(MSK).timestamp())
-
-
-def today_str() -> str:
-    return datetime.now(MSK).strftime("%Y-%m-%d")
-
-
-def get_active_stores() -> list:
-    """Список активных магазинов для полного прохода."""
-    conn = get_conn()
-    rows = conn.execute(
-        "SELECT store_id, address FROM stores WHERE status IN ('active','expected')"
-    ).fetchall()
-    conn.close()
+def full_stores():
+    c = db.get_conn()
+    rows = c.execute("""SELECT DISTINCT s.store_id, s.address FROM stores s
+        WHERE s.status='active' OR s.store_id IN (
+            SELECT us.store_id FROM user_stores us JOIN users u ON u.user_id=us.user_id
+            WHERE u.active_until > ?)""", (db.now_ts(),)).fetchall()
+    c.close()
+    if not rows:  # пока нет платных подписок — опрашиваем активные точки сети (тест)
+        rows = db.stores_by_status("active") + db.stores_by_status("expected")
     return [(r["store_id"], r["address"]) for r in rows]
 
-
-def get_pointcheck_plu() -> dict:
-    """PLU для точечной проверки (08:00):
-    — скидки от 25% за последние 24 часа,
-    — скидочные записи за предыдущий день (вчера).
-    Группируем по store_id -> [plu, plu, ...]."""
-    cutoff_24h = now_ts() - 24 * 3600
-    conn = get_conn()
-    rows = conn.execute(
-        """SELECT store_id, plu FROM prices
-           WHERE discount_pct >= 25 AND stock > 0 AND ts >= ?""",
-        (cutoff_24h,),
-    ).fetchall()
-    conn.close()
-    by_store = {}
-    for r in rows:
-        by_store.setdefault(r["store_id"], []).append(r["plu"])
-    return by_store
-
-
-def cleanup_old_records(days: int = 21) -> int:
-    """Удалить записи цен старше 21 дня. Возвращает число удалённых строк."""
-    cutoff = now_ts() - days * 86400
-    conn = get_conn()
-    cur = conn.execute("DELETE FROM prices WHERE ts < ?", (cutoff,))
-    conn.commit()
-    conn.close()
-    return cur.rowcount
-
-
-def full_pass(fetcher: Fetcher) -> None:
-    """Полный проход по всем активным магазинам."""
-    stores = get_active_stores()
+def full_pass(f):
+    stores = full_stores()
     if not stores:
-        logger.warning("[Runner] Нет активных магазинов")
-        return
-    logger.info(f"[Runner] Полный проход: {len(stores)} магазинов")
+        logger.warning("[Runner] нет магазинов"); return 0
+    total = 0
+    logger.info(f"[Runner] полный проход: {len(stores)}")
     for sid, addr in stores:
         try:
-            count, ok = fetcher.scan_store(sid)
-            logger.info(f"[Runner] {sid} | {addr}: {count} товаров (ok={ok})")
+            n, ok = f.scan_store(sid); total += n
+            logger.info(f"[Runner] {sid}: {n} (ok={ok})")
         except Exception as e:
-            logger.error(f"[Runner] Ошибка {sid}: {e}")
+            logger.error(f"[Runner] {sid}: {e}")
+    return total
 
-
-def pointcheck_pass(fetcher: Fetcher) -> None:
-    """Точечная проверка 08:00 — только скидочные PLU.
-    Использует расширенную статистику fetcher.check_specific_plu (v2.1)."""
-    by_store = get_pointcheck_plu()
-    if not by_store:
-        logger.info("[Runner] 08:00: нет скидочных PLU для точечной проверки")
-        return
-    total_plu = sum(len(v) for v in by_store.values())
-    logger.info(
-        f"[Runner] 08:00 точечный проход: {len(by_store)} магазинов, {total_plu} PLU"
-    )
-    for sid, plu_list in by_store.items():
+def point_pass(f):
+    c = db.get_conn()
+    rows = c.execute("""SELECT store_id, plu FROM deals
+        WHERE status IN ('active','paused_stock') AND last_ts >= ?""", (db.now_ts() - 36 * 3600,)).fetchall()
+    c.close()
+    by = {}
+    for r in rows: by.setdefault(r["store_id"], []).append(r["plu"])
+    if not by:
+        logger.info("[Runner] 08:00: нет PLU"); return
+    for sid, pl in by.items():
         try:
-            stats = fetcher.check_specific_plu(sid, plu_list)
-            logger.info(
-                f"[Runner] {sid}: найдено {stats['found_in_catalog']}/{stats['total']}, "
-                f"обновлено со скидкой {stats['updated_with_discount']}, "
-                f"без скидки {stats['skipped_no_discount']}, "
-                f"пропало {stats['missing_in_catalog']}"
-            )
+            s = f.check_specific_plu(sid, pl)
+            logger.info(f"[Runner] {sid}: найдено {s['found_in_catalog']}/{s['total']}, "
+                        f"скидка {s['updated_with_discount']}, без {s['skipped_no_discount']}, пропало {s['missing_in_catalog']}")
         except Exception as e:
-            logger.error(f"[Runner] Ошибка {sid}: {e}")
+            logger.error(f"[Runner] {sid}: {e}")
 
+def status_maintenance(f):
+    now = db.now_ts()
+    for s in db.stores_by_status("active"):
+        if now - (s["last_seen_at"] or 0) > ACTIVE_NODATA_DAYS * 86400:
+            if not f.ping_store(s["store_id"]):
+                time.sleep(300)
+                if not f.ping_store(s["store_id"]):
+                    db.set_store_status(s["store_id"], "alarm", "system", None, "нет связи 2 дня + 2 пинга")
+    for s in db.stores_by_status("expected"):
+        if now - (s["last_ping"] or s["created_at"]) > EXPECTED_PING_DAYS * 86400:
+            if not f.ping_store(s["store_id"]):
+                time.sleep(300)
+                if not f.ping_store(s["store_id"]):
+                    db.set_store_status(s["store_id"], "alarm", "system", None, "ожидающий: нет ответа на пинг")
+    for s in db.stores_by_status("alarm"):
+        f.ping_store(s["store_id"])  # диагностика; выход из будильника только вручную «Обработан»
+        c = db.get_conn()
+        n = c.execute("""SELECT COUNT(*) c FROM store_status_history WHERE store_id=? AND to_status='alarm'
+            AND ts>=?""", (s["store_id"], now - CHRONIC_DAYS * 86400)).fetchone()["c"]
+        c.close()
+        if n >= CHRONIC_COUNT and s["chronic_count"] < n:
+            c = db.get_conn(); c.execute("UPDATE stores SET chronic_count=? WHERE store_id=?", (n, s["store_id"])); c.commit(); c.close()
+            db.add_alert(f"🔁 {s['store_id']}: хронический будильник ({n} за 30д)", "warn", s["store_id"])
 
-def main() -> None:
-    init_schema()
-    logger.info("=== 5ka-collector запущен ===")
+def run_tasks(f):
+    t = tasks.next_task()
+    if not t: return
+    import json
+    p = json.loads(t["payload_json"] or "{}")
+    try:
+        if t["task_type"] == "refresh":
+            f.check_specific_plu(p.get("store_id", ""), p.get("plus", []))
+        elif t["task_type"] == "add_store":
+            f.scan_store(p.get("store_id", ""))
+        tasks.finish(t["id"], True)
+    except Exception as e:
+        logger.error(f"[Runner] task {t['id']}: {e}"); tasks.finish(t["id"], False)
 
-    bm = BrowserManager()
-    f = Fetcher(bm)
-    last_cleanup_date = ""
+def cleanup_job():
+    c = db.get_conn()
+    cur = c.execute("DELETE FROM prices WHERE ts < ?", (db.now_ts() - CLEANUP_DAYS * 86400,))
+    c.commit(); c.close()
+    n = baselines.recompute_all()
+    logger.info(f"[Runner] очистка: {cur.rowcount} записей, баз пересчитано {n}")
 
+def backup_job():
+    bdir = BASE_DIR / "backups"; bdir.mkdir(exist_ok=True)
+    name = bdir / f"backup_{_now().strftime('%Y%m%d_%H%M')}.zip"
+    with zipfile.ZipFile(name, "w", zipfile.ZIP_DEFLATED) as z:
+        z.write(db.DB_PATH, "5ka_data.db")
+        for py in BASE_DIR.rglob("*.py"):
+            if "venv" not in str(py) and "backups" not in str(py):
+                z.write(py, str(py.relative_to(BASE_DIR)))
+    sha = hashlib.sha256(name.read_bytes()).hexdigest()
+    (bdir / (name.name + ".sha256")).write_text(sha)
+    logger.info(f"[Runner] бэкап: {name.name} sha256={sha[:12]}")
+
+def main():
+    db.init_schema()
+    scheduler.ensure_today_schedule()
+    logger.info("=== 5ka-collector v2 запущен ===")
+    bm = BrowserManager(); f = Fetcher(bm)
+    last_cleanup = last_backup = last_maint = ""
+    empty_streak = 0
     try:
         while True:
-            # Ночная очистка (один раз в сутки, если сейчас 03:xx)
-            now = datetime.now(MSK)
-            if now.hour == 3 and last_cleanup_date != today_str():
-                try:
-                    deleted = cleanup_old_records()
-                    logger.info(f"[Runner] Ночная очистка: удалено {deleted} записей")
-                except Exception as e:
-                    logger.error(f"[Runner] Ошибка очистки: {e}")
-                last_cleanup_date = today_str()
-
-            # Проверка окна сна
-            if bm.is_sleep_time():
-                if bm._is_alive:
-                    logger.info("[Runner] Окно сна — останавливаем браузер")
-                    bm.stop()
-                time.sleep(60)
-                continue
-
-            # Ждём следующую волну
-            secs = seconds_until_next_wave()
+            now = _now(); hm = now.strftime("%H:%M"); day = now.strftime("%Y-%m-%d")
+            scheduler.ensure_today_schedule()
+            if hm >= CLEANUP_TIME and last_cleanup != day:
+                cleanup_job(); last_cleanup = day
+            if hm >= BACKUP_TIME and last_backup != day:
+                backup_job(); last_backup = day
+            if now.minute == 0 and last_maint != hm:
+                try: status_maintenance(f)
+                except Exception as e: logger.error(f"[Runner] maint: {e}")
+                last_maint = hm
+            run_tasks(f)
+            if scheduler.is_sleep_window():
+                if bm._is_alive: bm.stop()
+                time.sleep(60); continue
+            secs = scheduler.seconds_until_next_wave()
             if secs is None:
-                logger.info("[Runner] Волн на сегодня больше нет, засыпаем до утра")
-                time.sleep(60)
-                continue
-
+                time.sleep(60); continue
             if secs > 60:
-                logger.info(f"[Runner] До следующей волны: {secs // 60} мин")
-                time.sleep(min(secs - 30, 300))
-                continue
-
-            # Пора запускать волну
-            wave = get_next_wave()
+                time.sleep(min(secs - 30, 300)); continue
+            wave = scheduler.get_next_wave()
             if not wave:
-                time.sleep(30)
-                continue
-
-            wnum = wave["wave_number"]
-            logger.info(
-                f"[Runner] === ВОЛНА {wnum} в {wave['actual_time']} ==="
-            )
-
+                time.sleep(30); continue
+            n = wave["wave_number"]
+            logger.info(f"[Runner] === ВОЛНА {n} в {wave['actual_time']} ===")
             try:
                 bm.ensure_ready()
-                if wnum == 1:
-                    full_pass(f)
-                elif wnum == 2:
-                    pointcheck_pass(f)
-                else:
-                    full_pass(f)
+                total = point_pass(f) if n == 2 else full_pass(f)
+                if n != 2:
+                    empty_streak = empty_streak + 1 if not total else 0
+                    if empty_streak >= WATCHDOG_EMPTY:
+                        db.add_alert("🛍 WATCHDOG: 3 пустых прохода парсера подряд!", "critical", critical=1)
+                        empty_streak = 0
+                cnt = notify.build_notifications()
+                logger.info(f"[Runner] уведомлений поставлено: {cnt}")
             except Exception as e:
-                logger.error(f"[Runner] Ошибка волны {wnum}: {e}")
-
-            mark_wave_executed(wnum)
-            logger.info(f"[Runner] Волна {wnum} завершена")
+                logger.error(f"[Runner] волна {n}: {e}")
+            scheduler.mark_wave_executed(n)
             time.sleep(60)
-
     except KeyboardInterrupt:
-        logger.info("[Runner] Остановка по Ctrl+C")
+        logger.info("[Runner] Ctrl+C")
     finally:
-        bm.stop()
-        logger.info("=== 5ka-collector остановлен ===")
-
+        bm.stop(); logger.info("=== остановлен ===")
 
 if __name__ == "__main__":
     main()
