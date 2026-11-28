@@ -1,4 +1,4 @@
-# bot/handlers/accountant.py v1.0 CANON — касса, чеки, возвраты (полный/дубль), НПД, поиск, Excel
+# bot/handlers/accountant.py v1.1 CANON — касса, чеки, возвраты, НПД, поиск, Excel + подтверждение оплат Владельцем
 from datetime import datetime
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
@@ -45,6 +45,7 @@ async def amain(cb: CallbackQuery):
     base = m["s"] - rm["s"]; year_base = ry["s"] - rfy["s"]
     now = datetime.now(cfg.MSK)
     pct = year_base / cfg.NPD_LIMIT * 100
+    c = db.get_conn(); npend = c.execute("SELECT COUNT(*) c FROM payments WHERE status='pending'").fetchone()["c"]; c.close()
     txt = (f"💼 БУХГАЛТЕРИЯ И КАССА ({now.strftime('%B %Y')})\n━━━━━━━━━━━━━━━━━━━━\n"
            f"💰 Выручка за сегодня: {d['s']:,.0f} ₽ ({d['c']} оплат)\n"
            f"📅 Выручка за месяц: {m['s']:,.0f} ₽ ({m['c']} оплат)\n"
@@ -57,7 +58,72 @@ async def amain(cb: CallbackQuery):
     if pct >= cfg.NPD_WARN * 100 and db.sget("npd_warn_sent", "0") != "1":
         db.sset("npd_warn_sent", "1")
         db.add_alert(f"⚠️ Достигнуто {pct:.0f}% годового лимита самозанятого — пора открывать ИП", "critical", critical=1)
-    await cb.message.edit_text(txt, reply_markup=kb.acc_kb(role_of(cb.from_user.id) == "owner")); await cb.answer()
+    btns = []
+    if role_of(cb.from_user.id) == "owner":
+        btns.append((f"💳 Подтвердить оплаты ({npend})", "acc:paylist"))
+        btns.append(("📝 Дать задание Бухгалтеру", "acc:task"))
+    btns += [("🧾 Чеки и «Мой налог»", "acc:receipts"), ("↩️ Возврат", "acc:refunds"),
+             ("🏛 Налоги и Календарь", "acc:tax"), ("🔍 Поиск платежа", "acc:search"),
+             ("📥 Реестр .xlsx", "acc:xlsx"), ("🔙 Назад", "main:back")]
+    await cb.message.edit_text(txt, reply_markup=kb._kb(btns, 2)); await cb.answer()
+
+@router.callback_query(F.data == "acc:paylist")
+async def paylist(cb: CallbackQuery):
+    if role_of(cb.from_user.id) != "owner":
+        await cb.answer("Подтверждает только Владелец", show_alert=True); return
+    c = db.get_conn(); rs = c.execute("SELECT * FROM payments WHERE status='pending' ORDER BY id").fetchall(); c.close()
+    if not rs:
+        await cb.message.edit_text("💳 Оплат, ожидающих подтверждения, нет.", reply_markup=kb.back("acc:main"))
+        await cb.answer(); return
+    lines = ["💳 ОПЛАТЫ, ОЖИДАЮЩИЕ ПОДТВЕРЖДЕНИЯ:"]
+    btns = []
+    for r in rs:
+        u = db.get_user(r["user_id"])
+        when = datetime.fromtimestamp(r["created_at"], cfg.MSK).strftime("%d.%m %H:%M")
+        lines.append(f"#{r['id']} | {when} | {r['amount_rub']} ₽ | @{u['username'] or u['user_id']}")
+        btns += [(f"✅ Подтвердить #{r['id']}", f"acc:payok:{r['id']}"),
+                 (f"❌ Отклонить #{r['id']}", f"acc:payno:{r['id']}")]
+    btns.append(("🔙 Назад", "acc:main"))
+    await cb.message.edit_text("\n".join(lines), reply_markup=kb._kb(btns, 1))
+    await cb.answer()
+
+@router.callback_query(F.data.startswith("acc:payok:"))
+async def payok(cb: CallbackQuery):
+    if role_of(cb.from_user.id) != "owner":
+        await cb.answer("Подтверждает только Владелец", show_alert=True); return
+    pid = int(cb.data.split(":")[2])
+    c = db.get_conn()
+    p = c.execute("SELECT * FROM payments WHERE id=?", (pid,)).fetchone()
+    if not p or p["status"] != "pending":
+        c.close(); await cb.answer("Платёж уже обработан", show_alert=True); return
+    t = c.execute("SELECT * FROM tariffs WHERE id=?", (p["tariff_id"],)).fetchone()
+    u = c.execute("SELECT * FROM users WHERE user_id=?", (p["user_id"],)).fetchone()
+    base = max(u["active_until"] or 0, db.now_ts())
+    new_until = base + t["duration_days"] * 86400
+    c.execute("UPDATE payments SET status='paid', confirmed_by=?, confirmed_at=?, tariff_version=? WHERE id=?",
+              (cb.from_user.id, db.now_ts(), t["version"], pid))
+    c.execute("UPDATE users SET active_until=?, tariff_id=?, tariff_version=? WHERE user_id=?",
+              (new_until, t["id"], t["version"], p["user_id"]))
+    c.execute("INSERT INTO subscriptions (user_id,tariff_id,starts_at,ends_at,status,created_at,tariff_version) VALUES(?,?,?,?,'active',?,?)",
+              (p["user_id"], t["id"], base, new_until, db.now_ts(), t["version"]))
+    c.commit(); c.close()
+    audit.log(cb.from_user.id, "payment_confirmed", "payment", pid)
+    until_s = datetime.fromtimestamp(new_until, cfg.MSK).strftime("%d.%m.%Y")
+    await cb.bot.send_message(p["user_id"], f"✅ Оплата подтверждена!\n💎 Подписка активна до {until_s}.\n🧾 Чек придёт следом.")
+    await cb.answer("✅ Оплата подтверждена, подписка активирована", show_alert=True)
+    await paylist(cb)
+
+@router.callback_query(F.data.startswith("acc:payno:"))
+async def payno(cb: CallbackQuery):
+    if role_of(cb.from_user.id) != "owner":
+        await cb.answer("Только Владелец", show_alert=True); return
+    pid = int(cb.data.split(":")[2])
+    c = db.get_conn(); p = c.execute("SELECT * FROM payments WHERE id=?", (pid,)).fetchone()
+    c.execute("UPDATE payments SET status='rejected' WHERE id=?", (pid,)); c.commit(); c.close()
+    audit.log(cb.from_user.id, "payment_rejected", "payment", pid)
+    if p: await cb.bot.send_message(p["user_id"], "❌ Оплата не подтверждена. Свяжитесь с поддержкой (кнопка 🆘).")
+    await cb.answer("❌ Отклонено", show_alert=True)
+    await paylist(cb)
 
 @router.callback_query(F.data == "acc:receipts")
 async def arec(cb: CallbackQuery):
@@ -118,7 +184,7 @@ async def asearch_val(m: Message, state: FSMContext):
     c.close()
     if not rs: await m.answer("Ничего не найдено."); return
     for p in rs:
-        u = db.get_user(p["user_id"]); t = db.get_ticket(0) if False else None
+        u = db.get_user(p["user_id"])
         days = (db.now_ts() - p["created_at"]) // 86400
         c = db.get_conn(); deals = c.execute("SELECT COUNT(*) c FROM notifications WHERE user_id=? AND sent=1", (p["user_id"],)).fetchone()["c"]; c.close()
         txt = (f"💳 Платёж #{p['id']}\nКлиент: {u['full_name'] or u['username']} (@{u['username']})\nДата: {datetime.fromtimestamp(p['created_at'], cfg.MSK).strftime('%d.%m.%Y %H:%M')}\n"
@@ -159,7 +225,7 @@ async def appr(cb: CallbackQuery):
     if role_of(cb.from_user.id) != "owner": await cb.answer("Одобряет только Владелец", show_alert=True); return
     await _approve(cb.bot, int(cb.data.split(":")[2]), cb.from_user.id)
     await cb.message.edit_reply_markup(reply_markup=None)
-    await cb.answer("✅ Одобreno")
+    await cb.answer("✅ Одобрено")
 
 @router.callback_query(F.data.startswith("acc:rej:"))
 async def rej(cb: CallbackQuery):
@@ -170,8 +236,9 @@ async def rej(cb: CallbackQuery):
     await cb.message.edit_reply_markup(reply_markup=None); await cb.answer("Отклонено")
 
 async def _approve(bot, rid, owner_id):
-    c = db.get_conn(); c.execute("UPDATE refunds SET status='approved', approved_by=? WHERE id=?", (owner_id, rid)); c.commit(); c.close()
-    r = db.get_conn().execute("SELECT * FROM refunds WHERE id=?", (rid,)).fetchone(); db.get_conn().close()
+    c = db.get_conn()
+    c.execute("UPDATE refunds SET status='approved', approved_by=? WHERE id=?", (owner_id, rid)); c.commit()
+    r = c.execute("SELECT * FROM refunds WHERE id=?", (rid,)).fetchone(); c.close()
     audit.log(owner_id, "refund_approved", "refund", rid)
     await bot.send_message(r["initiated_by"], f"✅ Владелец одобрил возврат #{rid}. Выполните:",
                            reply_markup=kb._kb([(f"✅ Возврат выполнен", f"acc:exec:{rid}")]))
