@@ -1,4 +1,4 @@
-# bot/handlers/user.py v4.0 CANON — Искатель / Радар / Актуальные / магазины / подписка / реферал / mute / ошибки / 🔄
+# bot/handlers/user.py v4.1 CANON — Искатель / Радар / Актуальные / магазины / подписка / реферал / mute / ошибки / 🔄
 import asyncio, time
 from datetime import datetime
 from aiogram import Router, F
@@ -17,7 +17,7 @@ CAT_NAMES = [c.split(" ", 1)[1] for c in kb.CATS]
 OFF = "!"
 _ACTUAL, _PICK, _BC, _REF_CD = {}, {}, {}, {}
 
-def _hm(): return datetime.now(MSK := cfg.MSK).strftime("%H:%M")
+def _hm(): return datetime.now(cfg.MSK).strftime("%H:%M")
 
 def _cats_raw(u):
     raw = (u["cats_on"] or "").split(",") if u["cats_on"] else list(cfg.DEFAULT_CATS)
@@ -94,7 +94,7 @@ async def radar(cb: CallbackQuery):
         c = db.get_conn()
         for it in items:
             rs = c.execute("""SELECT price FROM prices WHERE plu=? AND store_id IN (%s) ORDER BY ts DESC LIMIT 2"""
-                           % ",".join("?" * len(sids)), (it["query"], *sids)).fetchall() if it["plu"] else []
+                           % ",".join("?" * len(sids)), (it["plu"], *sids)).fetchall() if it["plu"] else []
             if not rs and it["plu"]:
                 rs = c.execute("SELECT price FROM prices WHERE plu=? ORDER BY ts DESC LIMIT 2", (it["plu"],)).fetchall()
             if rs:
@@ -102,7 +102,7 @@ async def radar(cb: CallbackQuery):
                        f" 🟢⬇ -{round((1 - rs[0]['price'] / rs[1]['price']) * 100)}%"
                 lines.append(f"• {it['query']} — {rs[0]['price']:.0f} ₽{drop}")
             else:
-                lines.append(f"• {it['query']} — жём данных")
+                lines.append(f"• {it['query']} — ждём данных")
         c.close()
     elif items:
         lines += [f"• {i['query']}" for i in items] + ["⚠️ Выбери магазины, чтобы получать цены."]
@@ -160,16 +160,13 @@ async def radar_cat(cb: CallbackQuery):
     _PICK[cb.from_user.id] = page
     if not page:
         await cb.message.edit_text("В каталоге пока нет товаров с фото.", reply_markup=kb.back("user:rcats")); await cb.answer(); return
-    media = await _album(cb, page)
-    if media: await cb.message.answer_media_group(media)
+    from utils import media
+    media_list = await media.build_album([{"img": p["img_url"]} for p in page])
+    if media_list: await cb.message.answer_media_group(media_list)
     txt = "Выберите товар для слежки, любые изменения цены будут вам присылаться автоматически:\n" + \
           "\n".join(f"{i}. {p['name']}" for i, p in enumerate(page, 1))
     await cb.message.answer(txt, reply_markup=kb.nums_kb(list(range(1, len(page) + 1)), prefix="user:rpick"))
     await cb.answer()
-
-async def _album(cb, page):
-    from utils import media
-    return await media.build_album([{"img": p["img_url"]} for p in page])
 
 @router.callback_query(F.data.startswith("user:rpick:"))
 async def radar_pick(cb: CallbackQuery):
@@ -189,7 +186,8 @@ def _actual_rows(uid):
     u = db.get_user(uid); thr = u["seeker_pct"] or u["threshold_pct"] or cfg.SEEKER_DEFAULT
     cats = _cats_raw(u)
     sids = db.get_user_stores(uid)
-    if not sids or cats == [] and u["cats_on"] == OFF: return []
+    if not sids: return []
+    if u["cats_on"] == OFF: return []
     c = db.get_conn()
     rs = c.execute("""SELECT p.plu, pr.name, pr.category_name, pr.img_url, p.regular, p.price, p.discount_pct,
             p.stock, p.promo_type, s.address, s.store_id
@@ -254,7 +252,9 @@ async def _send_card(cb, r):
     if r["img_url"]:
         from utils import media
         raw = await media.fetch_image(r["img_url"])
-        if raw: await cb.message.answer_photo(BufferedInputFile(raw, filename="p.jpg"), caption=text, reply_markup=kb_); return
+        if raw:
+            await cb.message.answer_photo(BufferedInputFile(raw, filename="p.jpg"), caption=text, reply_markup=kb_)
+            return
     await cb.message.answer(text, reply_markup=kb_)
 
 # ---------- 🟨 штрихкод / 🔄 / ошибка ----------
@@ -286,10 +286,11 @@ async def refresh(cb: CallbackQuery):
     rs = c.execute("""SELECT s.address, p.price, p.stock, p.ts FROM prices p JOIN stores s ON s.store_id=p.store_id
         WHERE p.plu=? AND p.store_id IN (%s) AND p.ts=(SELECT MAX(ts) FROM prices x WHERE x.store_id=p.store_id AND x.plu=p.plu)"""
                    % ",".join("?" * len(sids)), (plu, *sids)).fetchall(); c.close()
-    fresh = max([r["ts"] for r in rs], default=0) > db.now_ts() - cfg.FRESH_MIN * 60
-    if fresh:
-        age = max(1, (db.now_ts() - max(r["ts"] for r in rs)) // 60)
-        await cb.message.answer(_refresh_text(plu, rs, f"обновлено {age} мин. назад"))
+    rows = [dict(r) for r in rs]
+    fresh = max([r["ts"] for r in rows], default=0) > db.now_ts() - cfg.FRESH_MIN * 60
+    if fresh and rows:
+        age = max(1, (db.now_ts() - max(r["ts"] for r in rows)) // 60)
+        await cb.message.answer(_refresh_text(plu, rows, f"обновлено {age} мин. назад"))
         await cb.answer(); return
     tasks.enqueue("refresh", {"store_id": sids[0], "plus": [plu]}, priority=tasks.P_REFRESH)
     m = await cb.message.answer("⏳ Получаем данные из магазина… осталось: ~15 сек")
@@ -332,9 +333,10 @@ async def err_text(m: Message, state: FSMContext):
     txt = (m.text or "")[:cfg.TEXT_MAX]
     plu = data.get("plu", "")
     sid, name = "", ""
-    if plu:
-        r = db.last_price(db.get_user_stores(m.from_user.id)[0], plu) if db.get_user_stores(m.from_user.id) else None
-        if r: sid, name = r["store_id"], ""
+    sids = db.get_user_stores(m.from_user.id)
+    if plu and sids:
+        r = db.last_price(sids[0], plu)
+        if r: sid = r["store_id"]
         c = db.get_conn(); pr = c.execute("SELECT name FROM products WHERE plu=?", (plu,)).fetchone(); c.close()
         name = pr["name"] if pr else ""
     eid = db.create_user_error(m.from_user.id, sid, plu, name, txt, "user")
@@ -378,9 +380,6 @@ async def st_del(cb: CallbackQuery):
     await cb.answer()
 
 @router.callback_query(F.data.startswith("user:stdel:"))
-async st_deleted = None  # placeholder removed
-
-@router.callback_query(F.data.startswith("user:stdel:"))
 async def st_deleted(cb: CallbackQuery):
     db.del_user_store(cb.from_user.id, cb.data.split(":")[2]); db.mark_stores_change(cb.from_user.id)
     await cb.answer("Магазин убран ❌", show_alert=True); await stores(cb)
@@ -407,8 +406,7 @@ async def renew(cb: CallbackQuery):
 
 @router.callback_query(F.data.startswith("user:buy:"))
 async def buy(cb: CallbackQuery):
-    from bot.handlers.start import _buy as buy_fn
-    await buy_fn(cb.bot, cb.from_user.id, int(cb.data.split(":")[2])); await cb.answer()
+    await _buy(cb.bot, cb.from_user.id, int(cb.data.split(":")[2])); await cb.answer()
 
 @router.callback_query(F.data == "user:ref")
 async def ref(cb: CallbackQuery):
@@ -419,16 +417,18 @@ async def ref(cb: CallbackQuery):
         WHERE r.referrer_id=? AND u.active_until>?""", (uid, db.now_ts())).fetchone()["c"]
     bonus = c.execute("SELECT COALESCE(SUM(bonus_rub),0) s FROM referrals WHERE referrer_id=? AND bonus_granted_at IS NOT NULL", (uid,)).fetchone()["s"]
     c.close()
-    await cb.message.edit_text(cards.referral_card(f"https://t.me/{(await cb.bot.get_me()).username}?start=ref_{uid}", clicks, paid, bonus),
+    me = await cb.bot.get_me()
+    await cb.message.edit_text(cards.referral_card(f"https://t.me/{me.username}?start=ref_{uid}", clicks, paid, bonus),
                                reply_markup=kb._kb([("📤 Переслать приглашение другу", "user:refsend"), ("🔙 Назад", "main:back")]))
     await cb.answer()
 
 @router.callback_query(F.data == "user:refsend")
 async def refsend(cb: CallbackQuery):
     uid = cb.from_user.id
+    me = await cb.bot.get_me()
     await cb.message.answer(f"👇 Перешли это сообщение другу:\n\nЛови доступ к закрытому боту со скидками 50–80% в Пятёрочке, "
                             f"Магните и Дикси у нашего дома — по моей ссылке скидка 20% на первый месяц!\n"
-                            f"https://t.me/{(await cb.bot.get_me()).username}?start=ref_{uid}")
+                            f"https://t.me/{me.username}?start=ref_{uid}")
     await cb.answer()
 
 # ---------- 🆘 поддержка ----------
