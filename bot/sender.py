@@ -1,128 +1,53 @@
-# bot/sender.py v1.0
-# Рассылка скидок подписчикам.
-# Берёт новые скидки из prices, фильтрует по правилам пользователя, отправляет в Telegram.
-
-import asyncio
-import logging
-from datetime import datetime, timezone, timedelta
-from typing import List, Dict
-
+# bot/sender.py v3.0 CANON — очередь → outbox, ночной дайджест 06:00
+import asyncio, logging
+from datetime import datetime
 from aiogram import Bot
-from aiogram.types import InputMediaPhoto
-
-from core.db import get_conn, get_user, get_user_stores
+from core import db, outbox
+from core.config import MSK
 
 logger = logging.getLogger(__name__)
-MSK = timezone(timedelta(hours=3))
 
-# Очередь уведомлений (в памяти, теряется при рестарте)
-_notification_queue: asyncio.Queue = asyncio.Queue()
+def _card(n):
+    warn = " ⚠️ (Мало!)" if n["stock"] <= 2 else ""
+    return (f"{n['tag']}\n\n🛍 <b>{n['name']}</b>\n"
+            f"💸 Цена сейчас: {n['price']:.0f} ₽\n🏷 Обычная цена: {n['reg']:.0f} ₽\n"
+            f"📦 Остаток в магазине: {n['stock']:.0f} шт.{warn}\n"
+            f"🏪 Магазин: {n['addr']}\n🔢 Артикул (PLU): {n['plu']}")
 
-# Антидубль: (user_id, store_id, plu) -> ts
-_sent_alerts: Dict[tuple, int] = {}
+async def _digest(bot: Bot):
+    conn = db.get_conn()
+    uids = [r["user_id"] for r in conn.execute("SELECT DISTINCT user_id FROM notifications WHERE sent=0")]
+    conn.close()
+    for uid in uids:
+        rows = db.pending_notifications(500)
+        mine = [n for n in rows if n["user_id"] == uid]
+        if not mine: continue
+        lines = ["🌙 НОЧНОЙ ДАЙДЖЕСТ (21:30–06:00)\n"]
+        for i, n in enumerate(mine, 1):
+            lines.append(f"{i}. {n['name']} — {n['price']:.0f}₽ (-{n['pct']}%) | {n['addr']}")
+        await outbox.send(bot, uid, "\n".join(lines), silent=True, kind="digest")
+        db.mark_sent([n["id"] for n in mine])
 
-
-def now_ts() -> int:
-    return int(datetime.now(MSK).timestamp())
-
-
-def format_card(store_addr: str, name: str, price: float, regular: float,
-                discount_pct: float, stock: float, plu: str, img_url: str = "") -> str:
-    """Форматирует карточку товара."""
-    stock_warn = " ⚠️ Минимальный остаток!" if stock <= 2 else ""
-    text = (
-        f"🏬 {store_addr}\n"
-        f"📦 {name}\n"
-        f"💰 <b>{price:.0f}₽</b> (было {regular:.0f}₽)\n"
-        f"🔥 Скидка -{discount_pct:.0f}%\n"
-        f"📊 Остаток: {stock:.0f} шт{stock_warn}\n"
-        f"🔢 PLU: {plu}"
-    )
-    return text
-
-
-async def send_card(bot: Bot, user_id: int, text: str, img_url: str = "") -> None:
-    """Отправляет карточку товара пользователю."""
-    try:
-        if img_url:
-            await bot.send_photo(user_id, img_url, caption=text, parse_mode="HTML")
-        else:
-            await bot.send_message(user_id, text, parse_mode="HTML")
-        await asyncio.sleep(0.06)  # микропауза для защиты от флуд-бана
-    except Exception as e:
-        logger.error(f"[Sender] Ошибка отправки {user_id}: {e}")
-
-
-async def process_queue(bot: Bot) -> None:
-    """Обработчик очереди уведомлений (крутится в фоне)."""
+async def sender_loop(bot: Bot):
+    logger.info("[Sender] цикл рассылки запущен (outbox)")
+    digested_date = ""
     while True:
         try:
-            user_id, text, img_url = await _notification_queue.get()
-            await send_card(bot, user_id, text, img_url)
-            _notification_queue.task_done()
+            now = datetime.now(MSK)
+            if now.hour == 6 and digested_date != now.strftime("%Y-%m-%d"):
+                await _digest(bot); digested_date = now.strftime("%Y-%m-%d")
+            rows = db.pending_notifications(30)
+            for n in rows:
+                g = outbox.gate(n["user_id"], n["store_id"], n["kind"])
+                if g == "deny":
+                    db.mark_sent([n["id"]]); continue
+                if g == "defer":
+                    continue
+                reply = db.get_msg(n["user_id"], n["store_id"], n["plu"]) if n["kind"] in ("restock", "morning8") else None
+                mid = await outbox.send(bot, n["user_id"], _card(n), photo=n["img_url"] or None,
+                                        reply_to=reply, silent=bool(n["silent"]),
+                                        kind=n["kind"], store_id=n["store_id"], plu=n["plu"])
+                if mid: db.mark_sent([n["id"]])
+            await asyncio.sleep(5)
         except Exception as e:
-            logger.error(f"[Sender] Ошибка обработки очереди: {e}")
-
-
-def check_user_rules(user_id: int, store_id: str, plu: str, discount_pct: float,
-                     category: str, name: str) -> bool:
-    """Проверяет, соответствует ли скидка правилам пользователя."""
-    u = get_user(user_id)
-    if not u:
-        return False
-    
-    # Порог скидки
-    min_pct = u["threshold_pct"] if u["threshold_pct"] else 50
-    if discount_pct < min_pct:
-        return False
-    
-    # Магазин
-    user_stores = get_user_stores(user_id)
-    if user_stores and store_id not in user_stores:
-        return False
-    
-    # Стоп-слова
-    stop_words = u.get("stop_words", "")
-    if stop_words:
-        words = [w.strip().lower() for w in stop_words.split(",") if w.strip()]
-        name_lower = name.lower()
-        if any(word in name_lower for word in words):
-            return False
-    
-    return True
-
-
-def generate_notifications(new_prices: List[Dict]) -> None:
-    """Генерирует уведомления для пользователей по новым скидкам."""
-    conn = get_conn()
-    users = conn.execute("SELECT user_id FROM users WHERE role='user'").fetchall()
-    conn.close()
-    
-    for user_row in users:
-        user_id = user_row["user_id"]
-        for price in new_prices:
-            store_id = price["store_id"]
-            plu = price["plu"]
-            discount_pct = price["discount_pct"]
-            category = price.get("category_name", "")
-            name = price["name"]
-            
-            # Антидубль
-            key = (user_id, store_id, plu)
-            if key in _sent_alerts and (now_ts() - _sent_alerts[key]) < 86400:
-                continue
-            
-            if check_user_rules(user_id, store_id, plu, discount_pct, category, name):
-                addr = price.get("address", "")
-                text = format_card(
-                    addr, name, price["price"], price["regular"],
-                    discount_pct, price["stock"], plu, price.get("img_url", "")
-                )
-                _notification_queue.put_nowait((user_id, text, price.get("img_url", "")))
-                _sent_alerts[key] = now_ts()
-
-
-def start_sender(bot: Bot) -> None:
-    """Запускает обработчик очереди в фоне."""
-    asyncio.create_task(process_queue(bot))
-    logger.info("[Sender] Обработчик очереди запущен")
+            logger.error(f"[Sender] {e}"); await asyncio.sleep(5)
