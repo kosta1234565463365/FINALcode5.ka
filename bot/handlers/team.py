@@ -1,4 +1,4 @@
-# bot/handlers/team.py v1.0 CANON — контроль команды: тестировщики/операторы/админы/бухгалтеры
+# bot/handlers/team.py v1.1 CANON — контроль команды: тестировщики/операторы/админы/бухгалтеры
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
@@ -60,10 +60,10 @@ async def tdealnum(cb: CallbackQuery):
     if not (1 <= n <= len(rows)): await cb.answer(); return
     r = rows[n - 1]
     pct = round((1 - r["price"] / r["regular"]) * 100) if r["regular"] else 0
-    await cb.message.answer_photo(r["img_url"] or None, caption=cards.deal_real(r["name"], r["price"], r["regular"], pct, r["stock"], "", r["plu"]),
-        reply_markup=kb._kb([("🎯 Назначить эту скидку", f"team:dealgo:{n}"), ("🔙 Назад", "team:testers")])) if r["img_url"] else \
-        await cb.message.answer(cards.deal_real(r["name"], r["price"], r["regular"], pct, r["stock"], "", r["plu"]),
-        reply_markup=kb._kb([("🎯 Назначить эту скидку", f"team:dealgo:{n}"), ("🔙 Назад", "team:testers")]))
+    text = cards.deal_real(r["name"], r["price"], r["regular"], pct, r["stock"], "", r["plu"])
+    mk = kb._kb([("🎯 Назначить эту скидку", f"team:dealgo:{n}"), ("🔙 Назад", "team:testers")])
+    if r["img_url"]: await cb.message.answer_photo(r["img_url"], caption=text, reply_markup=mk)
+    else: await cb.message.answer(text, reply_markup=mk)
     await cb.answer()
 
 @router.callback_query(F.data.startswith("team:dealgo:"))
@@ -72,13 +72,11 @@ async def tdealgo(cb: CallbackQuery):
     await cb.message.answer("Кому назначить?", reply_markup=kb.pick_staff_kb(_staff("tester"), "team:dealto")); await cb.answer()
 
 @router.callback_query(F.data.startswith("team:dealto:"))
-async_tdealto = None
-
-@router.callback_query(F.data.startswith("team:dealto:"))
 async def tdealto(cb: CallbackQuery):
     tid = int(cb.data.split(":")[2]); n = _DEALS.get(("n", cb.from_user.id), 1)
-    r = (_DEALS.get(cb.from_user.id) or [None])[n - 1]
-    if not r: await cb.answer(); return
+    rows = _DEALS.get(cb.from_user.id) or []
+    if not (1 <= n <= len(rows)): await cb.answer(); return
+    r = rows[n - 1]
     s = db.get_store(r["store_id"])
     c = db.get_conn()
     c.execute("INSERT INTO tester_assignments (ticket_type,source_id,store_id,assigned_to,assigned_by,status,sla_deadline,created_at) VALUES('deal',?,?,?,?,'open',?,?)",
@@ -128,8 +126,15 @@ async def ttaskto(cb: CallbackQuery, state: FSMContext):
 @router.message(StateFilter(T.task))
 async def ttasktxt(m: Message, state: FSMContext):
     data = await state.get_data(); await state.clear()
-    await m.bot.send_message(data["tid"], f"📝 Задание от {m.from_user.full_name}:\n{m.text}")
-    audit.log(m.from_user.id, "task_sent", "staff", data["tid"])
+    if data.get("tid"):
+        await m.bot.send_message(data["tid"], f"📝 Задание от {m.from_user.full_name}:\n{m.text}")
+        audit.log(m.from_user.id, "task_sent", "staff", data["tid"])
+    else:
+        c = db.get_conn()
+        accs = c.execute("SELECT user_id FROM staff WHERE role='accountant' AND is_active=1").fetchall(); c.close()
+        for a in accs:
+            await m.bot.send_message(a["user_id"], f"📝 Срочное задание от Владельца:\n{m.text}")
+        audit.log(m.from_user.id, "task_sent_accountants", "staff", "all")
     await m.answer("✅ Отправлено.", reply_markup=kb.back("team:main"))
 
 @router.callback_query(F.data == "team:ops")
@@ -173,7 +178,7 @@ async def topsrate(cb: CallbackQuery):
 async def tadms(cb: CallbackQuery):
     from core.audit import history
     rows = [r for r in history(None, 60) if r["actor_role"] == "admin"]
-    bans = db.get_conn().execute("SELECT COUNT(*) c FROM code_bans").fetchone()["c"]; db.get_conn().close()
+    c = db.get_conn(); bans = c.execute("SELECT COUNT(*) c FROM code_bans").fetchone()["c"]; c.close()
     await cb.message.answer("🛡 Администраторы:\n" + "\n".join(f"{r['ts']} | {r['actor_name']} | {r['action']}" for r in rows) + f"\n🚫 Блокировок кодов: {bans}",
                             reply_markup=kb.back("team:main")); await cb.answer()
 
@@ -187,5 +192,6 @@ async def taccs(cb: CallbackQuery):
 
 @router.callback_query(F.data == "team:acctask")
 async def tacctask(cb: CallbackQuery, state: FSMContext):
-    await state.set_state(T.task); await state.update_data(tid=0, broadcast="accountant")
+    if role_of(cb.from_user.id) != "owner": await cb.answer("Только Владелец", show_alert=True); return
+    await state.set_state(T.task); await state.update_data(tid=0)
     await cb.message.edit_text("Введите задание для бухгалтера:"); await cb.answer()
