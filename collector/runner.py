@@ -1,21 +1,27 @@
-# collector/runner.py v2.1 CANON — волны, задачи (+ping), барьер, статусы, очистка, бэкап, watchdog
-import time, logging, sys, zipfile, hashlib
+# collector/runner.py v2.2 CANON — волны, задачи (ping/refresh/add_store/mass_call/ram_clean/wave_now), барьер, статусы
+import time, logging, sys, json, gc
 from datetime import datetime
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core import db, tasks, notify
-from core.config import (MSK, BASE_DIR, CLEANUP_TIME, CLEANUP_DAYS, BACKUP_TIME,
-                         WATCHDOG_EMPTY, ACTIVE_NODATA_DAYS, EXPECTED_PING_DAYS,
-                         CHRONIC_COUNT, CHRONIC_DAYS)
+from core.config import (MSK, CLEANUP_TIME, CLEANUP_DAYS, BACKUP_TIME, WATCHDOG_EMPTY,
+                         ACTIVE_NODATA_DAYS, EXPECTED_PING_DAYS, CHRONIC_COUNT, CHRONIC_DAYS, CALL_TAIL_S)
 from collector.browser import BrowserManager
 from collector.fetcher import Fetcher
 from collector import scheduler, baselines
+from scripts import backup as bkp
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(levelname)s: %(message)s")
 logger = logging.getLogger("runner")
 
 def _now(): return datetime.now(MSK)
+
+def _ram_mb():
+    with open("/proc/meminfo") as f:
+        for line in f:
+            if line.startswith("MemAvailable:"): return int(line.split()[1]) // 1024
+    return 0
 
 def full_stores():
     c = db.get_conn()
@@ -83,7 +89,6 @@ def status_maintenance(f):
 def run_tasks(f):
     t = tasks.next_task()
     if not t: return
-    import json
     p = json.loads(t["payload_json"] or "{}")
     try:
         if t["task_type"] == "refresh":
@@ -93,6 +98,31 @@ def run_tasks(f):
         elif t["task_type"] == "ping":
             okp = f.ping_store(p.get("store_id", ""))
             db.sset(f"ping:{p.get('store_id')}", "1" if okp else "0")
+        elif t["task_type"] == "wave_now":
+            full_pass(f); notify.build_notifications()
+        elif t["task_type"] == "ram_clean":
+            before = _ram_mb(); f.browser.stop(); gc.collect(); after = _ram_mb()
+            db.sset("ram_clean_result", str(max(0, after - before)))
+        elif t["task_type"] == "mass_call":
+            city = p.get("city", ""); pct = p.get("pct", 30)
+            stores = [s for s in db.stores_by_status("active") + db.stores_by_status("expected") if s["city"] == city]
+            total = len(stores) or 1
+            data = []; start = time.monotonic()
+            for i, s in enumerate(stores):
+                f.scan_store(s["store_id"])
+                c2 = db.get_conn()
+                rows = c2.execute("SELECT plu, price, discount_pct FROM deals WHERE store_id=? AND status='active'", (s["store_id"],)).fetchall()
+                c2.close()
+                for r in rows:
+                    if r["discount_pct"] >= pct:
+                        data.append({"store": s["store_id"], "addr": s["address"], "plu": r["plu"], "pct": r["discount_pct"]})
+                done = i + 1; el = time.monotonic() - start
+                db.sset(f"call_progress:{city}", json.dumps({"pct": int(done * 100 / total), "eta": int(el / done * (total - done)),
+                                                             "done": done, "total": total, "status": "run"}))
+            time.sleep(CALL_TAIL_S)
+            db.sset(f"call_data:{city}", json.dumps(data))
+            db.sset(f"call_progress:{city}", json.dumps({"pct": 100, "eta": 0, "done": total, "total": total, "status": "done"}))
+            tasks.barrier_off()
         tasks.finish(t["id"], True)
     except Exception as e:
         logger.error(f"[Runner] task {t['id']}: {e}"); tasks.finish(t["id"], False)
@@ -104,22 +134,10 @@ def cleanup_job():
     n = baselines.recompute_all()
     logger.info(f"[Runner] очистка: {cur.rowcount} записей, баз пересчитано {n}")
 
-def backup_job():
-    bdir = BASE_DIR / "backups"; bdir.mkdir(exist_ok=True)
-    name = bdir / f"backup_{_now().strftime('%Y%m%d_%H%M')}.zip"
-    with zipfile.ZipFile(name, "w", zipfile.ZIP_DEFLATED) as z:
-        z.write(db.DB_PATH, "5ka_data.db")
-        for py in BASE_DIR.rglob("*.py"):
-            if "venv" not in str(py) and "backups" not in str(py):
-                z.write(py, str(py.relative_to(BASE_DIR)))
-    sha = hashlib.sha256(name.read_bytes()).hexdigest()
-    (bdir / (name.name + ".sha256")).write_text(sha)
-    logger.info(f"[Runner] бэкап: {name.name} sha256={sha[:12]}")
-
 def main():
     db.init_schema()
     scheduler.ensure_today_schedule()
-    logger.info("=== 5ka-collector v2.1 запущен ===")
+    logger.info("=== 5ka-collector v2.2 запущен ===")
     bm = BrowserManager(); f = Fetcher(bm)
     last_cleanup = last_backup = last_maint = ""
     empty_streak = 0
@@ -130,13 +148,19 @@ def main():
             if hm >= CLEANUP_TIME and last_cleanup != day:
                 cleanup_job(); last_cleanup = day
             if hm >= BACKUP_TIME and last_backup != day:
-                backup_job(); last_backup = day
+                try: bkp.run_backup()
+                except Exception as e: logger.error(f"[Runner] backup: {e}")
+                last_backup = day
             if now.minute == 0 and last_maint != hm:
                 try: status_maintenance(f)
                 except Exception as e: logger.error(f"[Runner] maint: {e}")
                 last_maint = hm
             run_tasks(f)
-            if db.sget("call_barrier", "0") == "1":      # барьер массового прозвона
+            if db.kill_switch():
+                time.sleep(5); continue
+            if db.sget("parser_pause", "0") == "1":
+                time.sleep(10); continue
+            if db.sget("call_barrier", "0") == "1":
                 time.sleep(5); continue
             if scheduler.is_sleep_window():
                 if bm._is_alive: bm.stop()
