@@ -1,4 +1,4 @@
-# collector/runner.py v2.5 CANON — волны, задачи (+resolve_store в отдельной вкладке), барьер, статусы
+# collector/runner.py v2.6 CANON — волны, задачи (+resolve_store: HTML+URL вкладки), барьер, статусы
 import time, logging, sys, json, gc, re
 from datetime import datetime
 from pathlib import Path
@@ -64,7 +64,6 @@ def point_pass(f):
             logger.error(f"[Runner] {sid}: {e}")
 
 def resolve_store(f, bm, p):
-    """Яндекс.Карт — в ОТДЕЛЬНОЙ вкладке (не трогаем главную на 5ka.ru), координаты → гео-эндпоинт."""
     raw = p.get("url", "") or ""
     m = re.search(r"https?://[^\s<>\"']+", raw)
     url = m.group(0).rstrip(".,;)}]") if m else raw.strip()
@@ -80,15 +79,9 @@ def resolve_store(f, bm, p):
         ctx = bm.page.context
         yp = ctx.new_page()
         try:
-            for attempt in range(2):
-                try:
-                    yp.goto(url, timeout=45000, wait_until="domcontentloaded")
-                    break
-                except Exception as e:
-                    logger.warning(f"[Runner] resolve {key}: goto attempt {attempt}: {e}")
-                    time.sleep(2)
-            html = yp.content()
-            coords = geo.parse_coords(html)
+            yp.goto(url, timeout=60000, wait_until="domcontentloaded")
+            time.sleep(6)  # JS доводит URL до ?ll=lon,lat
+            coords = geo.parse_coords(yp.content()) or geo.parse_coords(yp.url)
         finally:
             try: yp.close()
             except Exception: pass
@@ -193,7 +186,7 @@ def cleanup_job():
 def main():
     db.init_schema()
     scheduler.ensure_today_schedule()
-    logger.info("=== 5ka-collector v2.5 запущен ===")
+    logger.info("=== 5ka-collector v2.6 запущен ===")
     bm = BrowserManager(); f = Fetcher(bm)
     last_cleanup = last_backup = last_maint = ""
     empty_streak = 0
