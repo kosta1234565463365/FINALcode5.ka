@@ -1,8 +1,9 @@
-# utils/geo.py v1.2 CANON — ссылки Яндекс.Карт, коды, округа, гео-эндпоинт, извлечение URL и координат
-import re, math
+# utils/geo.py v1.2 CANON — ссылки, коды, округа, гео-эндпоинт, координаты из HTML, геокодирование адреса (Nominatim)
+import re, math, json, urllib.request, urllib.parse
 from urllib.parse import unquote
 
 GEO_URL = "https://5d." + "5ka.ru/api/orders/v1/orders/stores/?lon={lon}&lat={lat}"
+UA = {"User-Agent": "5ka-discount-bot/1.0 (personal project; contact owner)"}
 
 MOSCOW_DISTRICTS = {
     "ЦАО": (55.752, 37.617), "САО": (55.838, 37.520), "СВАО": (55.856, 37.640),
@@ -11,7 +12,7 @@ MOSCOW_DISTRICTS = {
     "ЗелАО": (55.980, 37.180),
 }
 
-def haversine(lon1, lat1, lon2, lat2):
+def haversine(lon1, lat1, lon2, lat2) -> float:
     r = 6371.0
     p1, p2 = math.radians(lat1), math.radians(lat2)
     dp, dl = math.radians(lat2 - lat1), math.radians(lon2 - lon1)
@@ -25,46 +26,53 @@ def maps_url(address, lon, lat):
     from urllib.parse import quote
     return f"https://yandex.ru/maps/?ll={lon}%2C{lat}&z=17&text={quote(address)}"
 
-def extract_url(text):
-    """Вытаскивает ПЕРВЫЙ http-URL из любого текста (превью, пересланное сообщение, подпись)."""
-    if not text: return None
-    m = re.search(r'https?://[^\s<>"\)\]]+', text)
-    return m.group(0).rstrip('.,;') if m else None
-
-def parse_ll(url):
-    if not url: return None
-    m = re.search(r'll=([-\d.]+)(?:%2C|,)([-\d.]+)', url)
-    if m: return float(m.group(1)), float(m.group(2))
-    m = re.search(r'(?:point|whatshere\[point\])=([-\d.]+)(?:%2C|,)([-\d.]+)', url)
-    if m: return float(m.group(1)), float(m.group(2))
-    return None
-
 def parse_coords(html):
     if not html: return None
-    pats = [
+    for pat in (
         r'"coordinates"\s*:\s*\[\s*([-\d.]+)\s*,\s*([-\d.]+)\s*\]',
-        r'coordinates\\?"\s*:\s*\\?\[\s*([-\d.]+)\s*,\s*([-\d.]+)',
         r'"lon"\s*:\s*([-\d.]+)\s*,\s*"lat"\s*:\s*([-\d.]+)',
+        r'"longitude"\s*:\s*([-\d.]+)\s*,\s*"latitude"\s*:\s*([-\d.]+)',
         r'"latitude"\s*:\s*([-\d.]+)\s*,\s*"longitude"\s*:\s*([-\d.]+)',
-        r'"point"\s*:\s*\[\s*([-\d.]+)\s*,\s*([-\d.]+)\s*\]',
-    ]
-    for p in pats:
-        m = re.search(p, html)
+        r'll=([-\d.]+)(?:%2C|,)([-\d.]+)',
+    ):
+        m = re.search(pat, html)
         if m:
             a, b = float(m.group(1)), float(m.group(2))
-            # порядок lon,lat или lat,lon — нормализуем по диапазонам Москвы
-            if 30 < a < 45 and 50 < b < 62: return a, b
-            if 30 < b < 45 and 50 < a < 62: return b, a
+            # порядок lon,lat для coordinates/lon/ll; lat,lon для latitude-first
+            if pat.startswith(r'"latitude"'):
+                return b, a
             return a, b
-    return parse_ll(html)
+    return None
+
+def fetch_html(url):
+    try:
+        req = urllib.request.Request(url, headers=UA)
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.read().decode("utf-8", "ignore")
+    except Exception:
+        return None
+
+def geocode(address):
+    """Адрес → (lon, lat) через публичный Nominatim (OpenStreetMap)."""
+    if not address: return None
+    q = urllib.parse.urlencode({"q": address, "format": "jsonv2", "limit": 1})
+    try:
+        req = urllib.request.Request("https://nominatim.openstreetmap.org/search?" + q, headers=UA)
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = json.loads(r.read().decode("utf-8", "ignore"))
+        if data:
+            return float(data[0]["lon"]), float(data[0]["lat"])
+    except Exception:
+        return None
+    return None
 
 def parse_query(text):
     t = unquote((text or "").strip())
     if not t: return None
     m = re.search(r"\[([A-Z0-9]{4})\]", t) or (re.fullmatch(r"[A-Z0-9]{4}", t) and re.match(r"([A-Z0-9]{4})", t))
     if m: return ("code", m.group(1))
-    c = parse_ll(t)
-    if c: return ("coords", c)
+    m = re.search(r"(?:ll|point|whatshere\[point\])=([-\d.]+)[,%C]([-\d.]+)", t)
+    if m: return ("coords", (float(m.group(1)), float(m.group(2))))
     m = re.search(r"/org/[^/]+/(\d+)", t)
     if m: return ("org", m.group(1))
     if "yandex" in t and "maps" in t: return ("address", t)
