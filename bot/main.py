@@ -1,4 +1,4 @@
-# bot/main.py v4.0 CANON — точка входа: все роутеры + фоновые циклы
+# bot/main.py v4.1 CANON — все роутеры (fixes первым/последний catch-all) + фоновые циклы и jobs
 import os
 import asyncio
 import logging
@@ -13,7 +13,7 @@ from core import db
 from core import config as cfg
 from bot import keyboards as kb
 from bot.sender import sender_loop
-from bot.handlers import (start, user, owner, stores, access, team, testing, tester,
+from bot.handlers import (fixes, start, user, owner, stores, access, team, testing, tester,
                           operator, accountant, stats, tariffs, texts, channel,
                           mass_discount, mass_call, programming, sim_handlers)
 
@@ -29,7 +29,6 @@ def load_env() -> None:
 
 
 async def _critical_loop(bot):
-    """Повтор «ОЧЕНЬ СРОЧНО» каждые 5 минут, пока не нажато «Прочитано»."""
     while True:
         try:
             for a in db.due_critical_alerts():
@@ -42,7 +41,6 @@ async def _critical_loop(bot):
 
 
 async def _digest_loop(bot):
-    """Дайджест безопасности владельцу в 09:00."""
     last = ""
     while True:
         try:
@@ -52,7 +50,7 @@ async def _digest_loop(bot):
                 since = db.now_ts() - 86400
                 c = db.get_conn()
                 adm = c.execute("SELECT COUNT(*) c FROM audit_log WHERE actor_role='admin' AND ts>=?", (since,)).fetchone()["c"]
-                refs = c.execute("SELECT COUNT(*) c FROM refunds WHERE ts>=?", (since,)).fetchone()["c"]
+                refs = c.execute("SELECT COUNT(*) c FROM refunds WHERE created_at>=?", (since,)).fetchone()["c"]
                 comps = c.execute("SELECT COUNT(*) c FROM audit_log WHERE action='compensation_3d' AND ts>=?", (since,)).fetchone()["c"]
                 fails = c.execute("SELECT COUNT(*) c FROM audit_log WHERE action LIKE 'code_fail%' AND ts>=?", (since,)).fetchone()["c"]
                 c.close()
@@ -65,6 +63,59 @@ async def _digest_loop(bot):
         await asyncio.sleep(300)
 
 
+async def _jobs_loop(bot):
+    """Канон: реферал +30₽ через 7 дней; SLA 24ч; «Нет ТСД» >30%; средняя оценка за день."""
+    last_ref = last_sla = last_notsd = last_sup = ""
+    while True:
+        try:
+            now = datetime.now(cfg.MSK)
+            day = now.strftime("%Y-%m-%d"); hm = now.strftime("%H:%M")
+            if hm >= "03:10" and last_ref != day:
+                last_ref = day
+                c = db.get_conn()
+                due = c.execute("""SELECT r.* FROM referrals r JOIN users u ON u.user_id=r.referred_id
+                    WHERE r.bonus_granted_at IS NULL AND r.bonus_revoked_at IS NULL
+                    AND u.active_until>? AND r.created_at<=?""",
+                                (db.now_ts(), db.now_ts() - cfg.REF_ACTIVE_DAYS * 86400)).fetchall()
+                for r in due:
+                    c.execute("UPDATE referrals SET bonus_granted_at=? WHERE id=?", (db.now_ts(), r["id"]))
+                    c.execute("UPDATE users SET balance=balance+? WHERE user_id=?", (cfg.REF_BONUS_RUB, r["referrer_id"]))
+                    c.execute("INSERT INTO balance_ledger (user_id,amount,op_type,ref_id,description,ts) VALUES(?,?,?,?,?,?)",
+                              (r["referrer_id"], cfg.REF_BONUS_RUB, "ref_bonus", r["id"], "бонус за друга", db.now_ts()))
+                c.commit(); c.close()
+                for r in due:
+                    await bot.send_message(r["referrer_id"],
+                        f"🎉 Ваш друг оформил подписку! Вам начислено +{cfg.REF_BONUS_RUB} ₽ на баланс. Можно потратить при покупке тарифа!")
+            if hm >= "03:20" and last_sla != day:
+                last_sla = day
+                c = db.get_conn()
+                exp = c.execute("SELECT * FROM tester_assignments WHERE status='open' AND sla_deadline<?", (db.now_ts(),)).fetchall()
+                for a in exp:
+                    c.execute("UPDATE tester_assignments SET assigned_to=0 WHERE id=?", (a["id"],))
+                c.commit(); c.close()
+                if exp:
+                    db.add_alert(f"⏰ SLA 24ч: {len(exp)} заданий возвращены в очередь", "warn")
+            if hm >= "03:30" and last_notsd != day:
+                last_notsd = day
+                c = db.get_conn()
+                tot = c.execute("SELECT COUNT(*) c FROM tester_reports WHERE ts>=?", (db.now_ts() - 86400,)).fetchone()["c"]
+                no = c.execute("SELECT COUNT(*) c FROM tester_reports WHERE ts>=? AND tsd_price IS NULL", (db.now_ts() - 86400,)).fetchone()["c"]
+                c.close()
+                if tot and no / tot > cfg.NO_TSD_ALERT:
+                    db.add_alert(f"🧪 «Нет ТСД» в {no / tot:.0%} отчётов за сутки (>30%)", "warn")
+            if hm >= "21:35" and last_sup != day:
+                last_sup = day
+                c = db.get_conn()
+                avg = c.execute("SELECT AVG(rating) r FROM tickets WHERE rating>0 AND closed_at>=?", (db.now_ts() - 86400,)).fetchone()["r"]
+                cnt = c.execute("SELECT COUNT(*) c FROM tickets WHERE closed_at>=?", (db.now_ts() - 86400,)).fetchone()["c"]
+                c.close()
+                if cnt:
+                    db.add_alert(f"⭐️ Средняя оценка поддержки за день: {avg or 0:.2f} ({cnt} закрытых)", "info")
+        except Exception:
+            pass
+        await asyncio.sleep(60)
+
+
 async def main() -> None:
     load_env()
     token = os.getenv("BOT_TOKEN")
@@ -74,17 +125,20 @@ async def main() -> None:
     db.init_schema()
     bot = Bot(token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
+    dp.include_router(fixes.router)   # патч-раутер ПЕРВЫМ (перехватывает исправленные кнопки)
     for mod in (start, user, owner, stores, access, team, testing, tester, operator,
                 accountant, stats, tariffs, texts, channel, mass_discount, mass_call,
                 programming, sim_handlers):
         dp.include_router(mod.router)
+    dp.include_router(fixes.router_tail)  # catch-all ПОСЛЕДНИМ
     await bot.delete_webhook(drop_pending_updates=True)
-    asyncio.create_task(sender_loop(bot))          # рассылка карточек из очереди
-    asyncio.create_task(channel.post_loop(bot))    # автопубликация постов + авто-плашка
-    asyncio.create_task(operator.start_dispatch(bot))  # развоз тикетов операторам на смене
-    asyncio.create_task(_critical_loop(bot))       # повторы «ОЧЕНЬ СРОЧНО»
-    asyncio.create_task(_digest_loop(bot))         # дайджест 09:00
-    logging.info("🤖 Бот v4 запущен, polling...")
+    asyncio.create_task(sender_loop(bot))
+    asyncio.create_task(channel.post_loop(bot))
+    asyncio.create_task(operator.start_dispatch(bot))
+    asyncio.create_task(_critical_loop(bot))
+    asyncio.create_task(_digest_loop(bot))
+    asyncio.create_task(_jobs_loop(bot))
+    logging.info("🤖 Бот v4.1 запущен, polling...")
     await dp.start_polling(bot)
 
 
