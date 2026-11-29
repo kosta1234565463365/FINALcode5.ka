@@ -2,7 +2,7 @@
 # устойчивые Статистика/Фильтры/Програмирование, возврат роли, корректный «Переделать текст»
 from aiogram import Router, F
 from aiogram.filters import StateFilter
-from aiogram.types import CallbackQuery, BufferedInputFile
+from aiogram.types import CallbackQuery, BufferedInputFile, Message
 from aiogram.fsm.context import FSMContext
 
 from core import db, audit
