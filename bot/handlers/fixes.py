@@ -1,5 +1,5 @@
-# bot/handlers/fixes.py v1.2 — патч-раутер: каталоги, мёртвые кнопки, карточки, устойчивые разделы,
-# возврат роли, тексты, резолв Яндекс-ссылок, надёжная выдача доступа
+# bot/handlers/fixes.py v1.3 — патч-раутер: каталоги, мёртвые кнопки, карточки, устойчивые разделы,
+# возврат роли, тексты, резолв Яндекс-ссылок (ожидание до 2 мин), надёжная выдача доступа
 import asyncio, json, sys
 from aiogram import Router, F
 from aiogram.filters import StateFilter
@@ -136,7 +136,6 @@ async def oback(cb):
     db.sset(f"actas:{cb.from_user.id}", "")
     await show_main(cb.bot, cb.from_user.id); await cb.answer()
 
-# --- тексты ---
 @router.callback_query(F.data == "txt:list")
 async def xlist(cb):
     if role_of(cb.from_user.id) not in ("owner", "admin"): await cb.answer("Нет доступа", show_alert=True); return
@@ -185,7 +184,6 @@ async def xnew(cb, state: FSMContext):
     await state.set_state(fsm.TextEdit.value); await state.update_data(tid=tid)
     await cb.message.answer("Введите текст нового шаблона:"); await cb.answer()
 
-# --- НАДЁЖНАЯ выдача доступа (перехватывает access) ---
 @router.callback_query(F.data == "access:grant")
 async def grant_start(cb, state: FSMContext):
     await state.set_state(fsm.Access.username)
@@ -205,7 +203,7 @@ async def grant_uname(m: Message, state: FSMContext):
 async def grant_fname(m: Message, state: FSMContext):
     data = await state.get_data()
     await state.update_data(fullname=(m.text or "").strip())
-    await state.set_state(fsm.Access.code)  # держим состояние, чтобы кнопки ролей были активны
+    await state.set_state(fsm.Access.code)
     await m.answer(f"Выдать {data.get('fullname', (m.text or '').strip())} роль:", reply_markup=kb.grant_kb(role_of(m.from_user.id) == "owner"))
 
 @router.callback_query(F.data.startswith("access:role:"))
@@ -222,7 +220,6 @@ async def grant_role(cb, state: FSMContext):
     await cb.bot.send_message(uid, f"✅ Вам выдана роль: {r}. Нажмите /start.")
     await cb.answer("✅ Роль выдана", show_alert=True)
 
-# --- ввод ссылки магазина с резолвом org-ссылок ---
 @router.message(StateFilter(fsm.StoreForm.link))
 async def store_link(m: Message, state: FSMContext):
     data = await state.get_data(); await state.clear()
@@ -240,18 +237,17 @@ async def store_link(m: Message, state: FSMContext):
         url = (m.text or "").strip()
         key = str(m.from_user.id)
         db.sset(f"resolve:{key}", "")
-        await m.answer("🔎 Ищу магазин по ссылке Яндекс.Карт (до ~40 сек)…")
-        proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "scripts.resolve_store", url, key,
-                                                    cwd=str(cfg.BASE_DIR))
+        await m.answer("🔎 Ищу магазин по ссылке Яндекс.Карт (ночью до ~2 мин: холодный старт браузера)…")
+        proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "scripts.resolve_store", url, key, cwd=str(cfg.BASE_DIR))
         res = None
-        for _ in range(20):
+        for _ in range(60):
             await asyncio.sleep(2)
             raw = db.sget(f"resolve:{key}", "")
             if raw:
                 try: res = json.loads(raw)
                 except Exception: res = None
                 break
-        try: await proc.wait()
+        try: await asyncio.wait_for(proc.wait(), timeout=5)
         except Exception: pass
         if res and res.get("ok"):
             s = db.get_store(res["store_id"])
