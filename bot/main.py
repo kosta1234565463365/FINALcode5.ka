@@ -1,4 +1,4 @@
-# bot/main.py v4.2 CANON — все роутеры (fixes первым, filters подключён, catch-all последним) + фоновые циклы
+# bot/main.py v4.3 CANON — порядок роутеров исправлен (user последним), dbpool + uifix, фоновые циклы
 import os
 import asyncio
 import logging
@@ -9,9 +9,9 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 
-from core import db
+from core import db, dbpool
 from core import config as cfg
-from bot import keyboards as kb
+from bot import keyboards as kb, uifix
 from bot.sender import sender_loop
 from bot.handlers import (fixes, start, user, owner, stores, filters, access, team, testing, tester,
                           operator, accountant, stats, tariffs, texts, channel,
@@ -121,15 +121,20 @@ async def main() -> None:
     if not token:
         raise SystemExit("❌ BOT_TOKEN не задан")
     logging.basicConfig(level=logging.INFO)
+    dbpool.install()          # быстрые соединения SQLite
     db.init_schema()
     bot = Bot(token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
-    dp.include_router(fixes.router)
-    for mod in (start, user, owner, stores, filters, access, team, testing, tester, operator,
+    uifix.install(bot, dp)    # авто-Назад + безопасные edit'ы
+
+    dp.include_router(uifix.router)    # отмена ввода — раньше всех
+    dp.include_router(fixes.router)    # патч-раутер
+    for mod in (start, owner, stores, filters, access, team, testing, tester, operator,
                 accountant, stats, tariffs, texts, channel, mass_discount, mass_call,
-                programming, sim_handlers):
+                programming, sim_handlers, user):   # user ПОСЛЕДНИМ: его catch-all не глотает ввод
         dp.include_router(mod.router)
     dp.include_router(fixes.router_tail)
+
     await bot.delete_webhook(drop_pending_updates=True)
     asyncio.create_task(sender_loop(bot))
     asyncio.create_task(channel.post_loop(bot))
@@ -137,7 +142,7 @@ async def main() -> None:
     asyncio.create_task(_critical_loop(bot))
     asyncio.create_task(_digest_loop(bot))
     asyncio.create_task(_jobs_loop(bot))
-    logging.info("🤖 Бот v4.2 запущен, polling...")
+    logging.info("🤖 Бот v4.3 запущен, polling...")
     await dp.start_polling(bot)
 
 
