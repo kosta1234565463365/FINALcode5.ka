@@ -1,4 +1,4 @@
-# collector/runner.py v2.3 CANON — волны, задачи (+resolve_store), барьер, статусы, обслуживание
+# collector/runner.py v2.4 CANON — волны, задачи (+resolve_store v2), барьер, статусы, обслуживание
 import time, logging, sys, json, gc
 from datetime import datetime
 from pathlib import Path
@@ -64,16 +64,29 @@ def point_pass(f):
             logger.error(f"[Runner] {sid}: {e}")
 
 def resolve_store(f, bm, p):
-    """Резолв org-ссылки Яндекс.Карт ТЕМ ЖЕ браузером: координаты → гео-эндпоинт → магазин в базе."""
-    url, key = p.get("url", ""), p.get("key", "")
+    key = p.get("key", "")
+    url = geo.extract_url(p.get("url", ""))
     out = {"ok": False}
+    if not url:
+        out = {"ok": False, "error": "no url in message"}
+        db.sset(f"resolve:{key}", json.dumps(out, ensure_ascii=False))
+        logger.info(f"[Runner] resolve {key}: no url")
+        return
     try:
         bm.ensure_ready()
         page = bm.page
         page.goto(url, timeout=45000, wait_until="domcontentloaded")
+        time.sleep(3)
         html = page.content()
-        coords = geo.parse_coords(html)
-        logger.info(f"[Runner] resolve {key}: coords={coords}")
+        coords = geo.parse_coords(html) or geo.parse_ll(page.url)
+        if not coords:
+            try:
+                page.goto(url, timeout=45000, wait_until="networkidle")
+                html = page.content()
+                coords = geo.parse_coords(html) or geo.parse_ll(page.url)
+            except Exception:
+                pass
+        logger.info(f"[Runner] resolve {key}: url={url[:60]} coords={coords} html={len(html)}")
         if coords:
             lon, lat = coords
             page.goto("https://5d." + "5ka.ru/", timeout=45000, wait_until="domcontentloaded")
@@ -93,11 +106,17 @@ def resolve_store(f, bm, p):
                         db.upsert_store(sid, str(s.get("sap_code") or sid), city, addr, slon, slat)
                         db.set_store_status(sid, "expected", "system", None, "добавлен по ссылке Яндекс.Карт")
                         out = {"ok": True, "store_id": sid, "address": addr, "city": city}
+                else:
+                    out = {"ok": False, "error": "geo empty", "coords": coords}
+            else:
+                out = {"ok": False, "error": f"geo http {r.get('s') if r else None}", "coords": coords}
+        else:
+            out = {"ok": False, "error": "no coords", "html_len": len(html)}
     except Exception as e:
         logger.error(f"[Runner] resolve {key}: {e}")
         out = {"ok": False, "error": str(e)[:120]}
     db.sset(f"resolve:{key}", json.dumps(out, ensure_ascii=False))
-    logger.info(f"[Runner] resolve {key}: {out.get('ok')}")
+    logger.info(f"[Runner] resolve {key}: {out.get('ok')} {out.get('error','')}")
 
 def status_maintenance(f):
     now = db.now_ts()
@@ -176,7 +195,7 @@ def cleanup_job():
 def main():
     db.init_schema()
     scheduler.ensure_today_schedule()
-    logger.info("=== 5ka-collector v2.3 запущен ===")
+    logger.info("=== 5ka-collector v2.4 запущен ===")
     bm = BrowserManager(); f = Fetcher(bm)
     last_cleanup = last_backup = last_maint = ""
     empty_streak = 0
