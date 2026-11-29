@@ -1,4 +1,4 @@
-# bot/keyboards.py v3.0 CANON — меню 7 ролей + контекстные кнопки + alias'ы совместимости
+# bot/keyboards.py v3.2 CANON — меню 7 ролей + контекстные кнопки + возврат роли + alias'ы
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 CATS = ["🥨 Снеки и чипсы", "🥖 Хлеб и выпечка", "🥤 Вода и напитки", "🍫 Сладости",
@@ -15,7 +15,7 @@ def _kb(btns, w=1):
 
 def back(to="main:back"): return _kb([("🔙 Назад", to)])
 
-def main_menu(role, on_shift=False, muted=False, unread=0):
+def main_menu(role, on_shift=False, muted=False, unread=0, back=False):
     if role == "owner":
         return _kb([("📊 Статистика", "stats:main"), (f"🔔 Мои уведомления({unread})", "owner:alerts"),
                     ("🎛 Фильтры", "filt:main"), ("❌ Сбросить фильтры", "filt:reset"),
@@ -33,21 +33,23 @@ def main_menu(role, on_shift=False, muted=False, unread=0):
                     ("🌊 Массовые скидки", "mass:list"), ("✏️ Переделать текст", "txt:list"),
                     ("⚙️ Парсер и Сервер (RAM / Логи)", "prog:main"), ("📦 Бэкап базы и кода (.zip)", "prog:backup")], 2)
     if role == "tester":
-        return _kb([("🧾 Начать тестирование", "tester:start"), ("📊 Моя статистика тестирования", "tester:stats")])
+        b = [("🧾 Начать тестирование", "tester:start"), ("📊 Моя статистика тестирования", "tester:stats")]
+        if back: b.append(("🔄 Сменить роль обратно", "owner:back"))
+        return _kb(b)
     if role == "operator":
-        return _kb([("📥 Открытые обращения", "op:open"), ("🗂 Архив обращений (Поиск)", "op:archive"),
-                    ("📖 Шаблоны ответов", "op:templates"), ("📋 Актуальные Тарифы", "op:tariffs"),
-                    ("🟢 На смене" if not on_shift else "🔴 Не на смене", "op:shift")])
+        b = [("📥 Открытые обращения", "op:open"), ("🗂 Архив обращений (Поиск)", "op:archive"),
+             ("📖 Шаблоны ответов", "op:templates"), ("📋 Актуальные Тарифы", "op:tariffs"),
+             ("🟢 На смене" if not on_shift else "🔴 Не на смене", "op:shift")]
+        if back: b.append(("🔄 Сменить роль обратно", "owner:back"))
+        return _kb(b)
     if role == "accountant":
         return _kb([("💼 Бухгалтерия", "acc:main")])
-    # user / sim
     return _kb([("🧭 Искатель скидок", "user:seeker"), ("🎯 Радар", "user:radar"),
                 ("🔥 Актуальные скидки", "user:actual"), ("🏪 Выбрать магазины", "user:stores"),
                 ("💎 Моя подписка", "user:subs"), ("🎁 Бонус за друга", "user:ref"),
                 ("🆘 Поддержка", "user:help"),
                 ("🔔 Возобновить уведомления" if muted else "🔕 Остановить уведомления", "user:mute")])
 
-# --- пользователь ---
 def seeker_kb(pct): return _kb([(f"{p}%", f"user:sp:{p}") for p in range(10, 100, 10)] +
                                [("✏️ Ввести вручную", "user:sp:m"), ("📂 Выбрать каталог", "user:cats"), ("🔙 Назад", "main:back")], 3)
 def cats_kb(on): return _kb([(f"{'✅' if c in on else '❌'} {c}", f"user:cat:{i}") for i, c in enumerate(CATS)] +
@@ -73,8 +75,6 @@ def card_kb(plu, hidden=False, staff=False):
     return _kb(b)
 def barcode_kb(plu, shown): return _kb([("🙈 Свернуть штрихкод" if shown else "🟨 Показать штрихкод", f"user:bc:{plu}")])
 def stores_user_kb(): return _kb([("➕ Добавить", "user:st:add"), ("➖ Убрать", "user:st:del"), ("🔙 Назад", "main:back")])
-
-# --- магазины / доступы / команда ---
 def stores_menu_kb(): return _kb([("🟣 Пятёрочка", "stores:net:5ka"), ("🔴 Магнит", "stores:net:magnit"),
                                   ("🟡 Дикси", "stores:net:dixy"), ("🔙 Назад", "main:back")])
 def stores_net_kb(): return _kb([("➕ Добавить магазин в сеть", "stores:add"), ("⏸ Поставить на паузу", "stores:pause"),
@@ -82,7 +82,7 @@ def stores_net_kb(): return _kb([("➕ Добавить магазин в сет
                                  ("⏰ Будильники", "stores:alarm"), ("💥 Сломанные", "stores:broken"),
                                  ("🔍 Поиск магазина", "stores:search"), ("🔙 Назад", "stores:main")])
 def store_card_kb(status, owner):
-    b = [("📜 История статусов", f"stores:hist"), ("👷 Задание тестировщику", "stores:task")]
+    b = [("📜 История статусов", "stores:hist"), ("👷 Задание тестировщику", "stores:task")]
     if status == "paused": b.append(("▶️ Снять с паузы", "stores:unpause:this"))
     elif status in ("alarm", "broken"): b += [("✅ Обработан", "stores:done"), ("⏸ Пауза", "stores:pause:this")]
     else: b += [("⏸ Пауза", "stores:pause:this"), ("🗑 Удалить", "stores:del:this")]
@@ -105,8 +105,6 @@ def testers_kb(): return _kb([("🎯 Назначить скидку", "team:ass
                               ("📝 Назначить задание", "team:assign_task"), ("🔙 Назад", "team:main")])
 def pick_staff_kb(rows, prefix): return _kb([(f"{i}. {r['full_name']} ({r['role']})", f"{prefix}:{r['user_id']}")
                                             for i, r in enumerate(rows, 1)] + [("🔙 Назад", "team:main")])
-
-# --- тестирование / тестировщик ---
 def testing_kb(pct): return _kb([(f"%скидки ({pct})", "test:pct"), ("🧾 Начать тестирование", "test:start"),
                                  ("🔴 Ошибки от тестирования", "test:errors:t"), ("👤 Ошибки от пользователей", "test:errors:u"),
                                  ("🗂 Архив обращений", "test:archive"), ("🔙 Назад", "main:back")])
@@ -117,15 +115,13 @@ def error_card_kb(assigned):
     b += [("✅ Обработано", "test:done"), ("👁 Карточка", "test:card"), ("🔙 Назад", "test:main")]
     return _kb(b)
 def tester_start_kb(): return _kb([("📋 Мои задания", "tester:tasks"), ("🆓 Свободное тестирование", "tester:free"), ("🔙 Назад", "main:back")])
-def tester_card_kb(plu): return _kb([("🟨 Показать штрихкод", f"tester:bc:{plu}"), ("🔙 Назад", "tester:list")])
+def tester_card_kb(plu): return _kb([("🟨 Показать штрихкод", f"tester:bc:{plu}"), ("🔙 Назад", "test:list")])
 def tsd_kb(): return _kb([("🚫 Нет ТСД", "tester:tsd:none")])
 def paper_kb(): return _kb([("🚫 Нет бумажного ценника", "tester:paper:none")])
 def promo_kb(): return _kb([("Нет акций", "tester:promo:0"), ("Нужна карта Х5", "tester:promo:1"),
                             ("1+1", "tester:promo:2"), ("2+1", "tester:promo:3"), ("% от 2шт", "tester:promo:4"),
                             ("% от 3шт", "tester:promo:5"), ("% от 4шт", "tester:promo:6")], 2)
-def finish_kb(): return _kb([("🏁 Завершить проверку", "tester:finish"), ("🔙 Назад", "tester:list")])
-
-# --- оператор / бухгалтер / статистика / фильтры ---
+def finish_kb(): return _kb([("🏁 Завершить проверку", "tester:finish"), ("🔙 Назад", "test:list")])
 def ticket_kb(tid): return _kb([("✍️ Ответить", f"op:reply:{tid}"), ("⚙️ Настройки клиента", f"op:cfg:{tid}"),
                                 ("+3 дня", f"op:comp:{tid}"), ("✅ Закрыть тикет", f"op:close:{tid}")], 2)
 def stars_kb(tid): return _kb([(f"{'⭐' * i}", f"op:rate:{tid}:{i}") for i in range(1, 6)] + [("⏭ Пропустить", f"op:rate:{tid}:0")], 5)
@@ -148,8 +144,6 @@ def stats_slices_kb(): return _kb([("👥 Аудитория", "stats:s:aud"), (
 def filters_kb(): return _kb([("🏪 Магазин", "filt:set:store"), ("🏙 Город/Регион", "filt:set:city"),
                               ("🧭 Округ/Район", "filt:set:district"), ("🛒 Торговая сеть", "filt:set:net"),
                               ("❌ Сбросить фильтры", "filt:reset"), ("🔙 Назад", "main:back")])
-
-# --- тарифы / канал / прозвон / пульт / симы ---
 def tariffs_kb(rows): return _kb([(f"{'🟢' if r['is_active'] else '🔴'} {r['name']}", f"tar:edit:{r['id']}") for r in rows] +
                                  [("➕ Создать тариф", "tar:new"), ("🔙 Назад", "main:back")])
 def tariff_edit_kb(): return _kb([("✏️ Название", "tar:f:name"), ("💰 Цена", "tar:f:price"), ("📅 Срок", "tar:f:days"),
@@ -179,7 +173,6 @@ def alert_kb(aid, store_id=""):
     if store_id: b += [("✅ Обработан", f"stores:done:{store_id}"), ("⏸ Пауза", f"stores:pause:{store_id}"), ("👁 Карточка", f"stores:card:{store_id}")]
     return _kb(b, 2)
 
-# --- alias'ы совместимости со старыми обработчиками ---
 def back_to_main(): return back()
 def user_main_menu(): return main_menu("user")
 def owner_main_menu(): return main_menu("owner")
