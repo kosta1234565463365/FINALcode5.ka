@@ -1,4 +1,4 @@
-# bot/handlers/stats.py v1.1 CANON — центр аналитики владельца: все цифры из БД, периоды, срезы, Excel
+# bot/handlers/stats.py v1.2 CANON — центр аналитики владельца: все цифры из БД, периоды, срезы, Excel
 from datetime import datetime
 from aiogram import Router, F
 from aiogram.types import CallbackQuery, BufferedInputFile
@@ -32,11 +32,16 @@ def _ram_pct():
     except Exception:
         return 0
 
+def _norm(a):
+    if len(a) == 1 and isinstance(a[0], (tuple, list)):
+        return tuple(a[0])
+    return a
+
 def _q(sql, *a):
-    c = db.get_conn(); r = c.execute(sql, a).fetchall(); c.close(); return r
+    c = db.get_conn(); r = c.execute(sql, _norm(a)).fetchall(); c.close(); return r
 
 def _one(sql, *a):
-    c = db.get_conn(); r = c.execute(sql, a).fetchone(); c.close(); return r
+    c = db.get_conn(); r = c.execute(sql, _norm(a)).fetchone(); c.close(); return r
 
 @router.callback_query(F.data == "stats:main")
 async def smain(cb: CallbackQuery):
