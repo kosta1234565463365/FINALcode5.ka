@@ -1,4 +1,4 @@
-# collector/runner.py v2.6 CANON — волны, задачи (+resolve_store: HTML+URL вкладки), барьер, статусы
+# collector/runner.py v2.7 CANON — волны, задачи (+resolve_store через Nominatim), барьер, статусы
 import time, logging, sys, json, gc, re
 from datetime import datetime
 from pathlib import Path
@@ -64,30 +64,28 @@ def point_pass(f):
             logger.error(f"[Runner] {sid}: {e}")
 
 def resolve_store(f, bm, p):
+    """Адрес из текста шаринга → Nominatim → координаты → гео-эндпоинт Пятёрочки (браузер не трогает Яндекс)."""
     raw = p.get("url", "") or ""
     m = re.search(r"https?://[^\s<>\"']+", raw)
-    url = m.group(0).rstrip(".,;)}]") if m else raw.strip()
+    url = m.group(0).rstrip(".,;)}]") if m else ""
     key = p.get("key", "")
     out = {"ok": False}
-    if not url.startswith("http"):
-        db.sset(f"resolve:{key}", json.dumps({"ok": False, "error": "no_url"}, ensure_ascii=False))
-        return
-    logger.info(f"[Runner] resolve {key}: url={url[:80]}")
-    coords = None
+    addr_text = raw.replace(url, "").strip() if url else raw.strip()
+    lines = [l.strip() for l in addr_text.splitlines() if l.strip()]
+    addr = ", ".join(lines[:2])
+    city = p.get("city") or "Москва"
+    query = addr
+    if query and city not in query:
+        query = city + ", " + query
+    coords = geo.geocode(query)
+    logger.info(f"[Runner] resolve {key}: addr={query!r} coords={coords}")
+    if coords is None and url:
+        coords = geo.parse_coords(geo.fetch_html(url))
+        logger.info(f"[Runner] resolve {key}: html-fallback coords={coords}")
     try:
-        bm.ensure_ready()
-        ctx = bm.page.context
-        yp = ctx.new_page()
-        try:
-            yp.goto(url, timeout=60000, wait_until="domcontentloaded")
-            time.sleep(6)  # JS доводит URL до ?ll=lon,lat
-            coords = geo.parse_coords(yp.content()) or geo.parse_coords(yp.url)
-        finally:
-            try: yp.close()
-            except Exception: pass
-        logger.info(f"[Runner] resolve {key}: coords={coords}")
         if coords:
             lon, lat = coords
+            bm.ensure_ready()
             r = f._api(geo.GEO_URL.format(lon=lon, lat=lat))
             if r and r.get("s") == 200:
                 data = json.loads(r.get("t") or "[]")
@@ -95,14 +93,14 @@ def resolve_store(f, bm, p):
                 if data:
                     s = data[0]
                     sid = str(s.get("id") or s.get("store_id") or s.get("sap_code") or "")
-                    addr = str(s.get("address") or s.get("name") or "")
+                    a = str(s.get("address") or s.get("name") or addr or "")
                     slon = float(s.get("lon") or s.get("longitude") or lon)
                     slat = float(s.get("lat") or s.get("latitude") or lat)
-                    city = str(s.get("city") or "Москва")
+                    cty = str(s.get("city") or city)
                     if sid:
-                        db.upsert_store(sid, str(s.get("sap_code") or sid), city, addr, slon, slat)
+                        db.upsert_store(sid, str(s.get("sap_code") or sid), cty, a, slon, slat)
                         db.set_store_status(sid, "expected", "system", None, "добавлен по ссылке Яндекс.Карт")
-                        out = {"ok": True, "store_id": sid, "address": addr, "city": city}
+                        out = {"ok": True, "store_id": sid, "address": a, "city": cty}
     except Exception as e:
         logger.error(f"[Runner] resolve {key}: {e}")
         out = {"ok": False, "error": str(e)[:120]}
@@ -186,7 +184,7 @@ def cleanup_job():
 def main():
     db.init_schema()
     scheduler.ensure_today_schedule()
-    logger.info("=== 5ka-collector v2.6 запущен ===")
+    logger.info("=== 5ka-collector v2.7 запущен ===")
     bm = BrowserManager(); f = Fetcher(bm)
     last_cleanup = last_backup = last_maint = ""
     empty_streak = 0
