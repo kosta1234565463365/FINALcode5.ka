@@ -1,8 +1,8 @@
-# utils/geo.py v1.0 CANON — ссылки Яндекс.Карт, коды, округа, гео-эндпоинт
+# utils/geo.py v1.1 CANON — ссылки Яндекс.Карт, коды, округа, гео-эндпоинт, координаты из HTML
 import re, math
 from urllib.parse import unquote
 
-GEO_URL = "https://5d." + "5ka.ru/api/orders/v1/orders/stores/?lon={lon}&lat={lat}"  # строго lon первым
+GEO_URL = "https://5d." + "5ka.ru/api/orders/v1/orders/stores/?lon={lon}&lat={lat}"
 
 MOSCOW_DISTRICTS = {
     "ЦАО": (55.752, 37.617), "САО": (55.838, 37.520), "СВАО": (55.856, 37.640),
@@ -18,15 +18,25 @@ def haversine(lon1, lat1, lon2, lat2) -> float:
     a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
     return 2 * r * math.asin(math.sqrt(a))
 
-def district(lat: float, lon: float) -> str:
+def district(lat, lon):
     return min(MOSCOW_DISTRICTS, key=lambda k: haversine(lon, lat, MOSCOW_DISTRICTS[k][1], MOSCOW_DISTRICTS[k][0]))
 
-def maps_url(address: str, lon: float, lat: float) -> str:
+def maps_url(address, lon, lat):
     from urllib.parse import quote
     return f"https://yandex.ru/maps/?ll={lon}%2C{lat}&z=17&text={quote(address)}"
 
-def parse_query(text: str):
-    """→ ('code', code) | ('coords', (lon, lat)) | ('org', id) | ('address', text) | None"""
+def parse_coords(html):
+    """Достаёт (lon, lat) из HTML страницы Яндекс.Карт."""
+    if not html: return None
+    m = re.search(r'"coordinates"\s*:\s*\[\s*([-\d.]+)\s*,\s*([-\d.]+)\s*\]', html)
+    if m: return float(m.group(1)), float(m.group(2))
+    m = re.search(r'"lon"\s*:\s*([-\d.]+)\s*,\s*"lat"\s*:\s*([-\d.]+)', html)
+    if m: return float(m.group(1)), float(m.group(2))
+    m = re.search(r'll=([-\d.]+)(?:%2C|,)([-\d.]+)', html)
+    if m: return float(m.group(1)), float(m.group(2))
+    return None
+
+def parse_query(text):
     t = unquote((text or "").strip())
     if not t: return None
     m = re.search(r"\[([A-Z0-9]{4})\]", t) or (re.fullmatch(r"[A-Z0-9]{4}", t) and re.match(r"([A-Z0-9]{4})", t))
