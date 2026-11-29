@@ -1,4 +1,4 @@
-# bot/main.py v4.1 CANON — все роутеры (fixes первым/последний catch-all) + фоновые циклы и jobs
+# bot/main.py v4.2 CANON — все роутеры (fixes первым, filters подключён, catch-all последним) + фоновые циклы
 import os
 import asyncio
 import logging
@@ -13,7 +13,7 @@ from core import db
 from core import config as cfg
 from bot import keyboards as kb
 from bot.sender import sender_loop
-from bot.handlers import (fixes, start, user, owner, stores, access, team, testing, tester,
+from bot.handlers import (fixes, start, user, owner, stores, filters, access, team, testing, tester,
                           operator, accountant, stats, tariffs, texts, channel,
                           mass_discount, mass_call, programming, sim_handlers)
 
@@ -64,7 +64,6 @@ async def _digest_loop(bot):
 
 
 async def _jobs_loop(bot):
-    """Канон: реферал +30₽ через 7 дней; SLA 24ч; «Нет ТСД» >30%; средняя оценка за день."""
     last_ref = last_sla = last_notsd = last_sup = ""
     while True:
         try:
@@ -85,7 +84,7 @@ async def _jobs_loop(bot):
                 c.commit(); c.close()
                 for r in due:
                     await bot.send_message(r["referrer_id"],
-                        f"🎉 Ваш друг оформил подписку! Вам начислено +{cfg.REF_BONUS_RUB} ₽ на баланс. Можно потратить при покупке тарифа!")
+                        f"🎉 Ваш друг оформил подписку! Вам начислено +{cfg.REF_BONUS_RUB} ₽ на баланс.")
             if hm >= "03:20" and last_sla != day:
                 last_sla = day
                 c = db.get_conn()
@@ -125,12 +124,12 @@ async def main() -> None:
     db.init_schema()
     bot = Bot(token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
-    dp.include_router(fixes.router)   # патч-раутер ПЕРВЫМ (перехватывает исправленные кнопки)
-    for mod in (start, user, owner, stores, access, team, testing, tester, operator,
+    dp.include_router(fixes.router)
+    for mod in (start, user, owner, stores, filters, access, team, testing, tester, operator,
                 accountant, stats, tariffs, texts, channel, mass_discount, mass_call,
                 programming, sim_handlers):
         dp.include_router(mod.router)
-    dp.include_router(fixes.router_tail)  # catch-all ПОСЛЕДНИМ
+    dp.include_router(fixes.router_tail)
     await bot.delete_webhook(drop_pending_updates=True)
     asyncio.create_task(sender_loop(bot))
     asyncio.create_task(channel.post_loop(bot))
@@ -138,7 +137,7 @@ async def main() -> None:
     asyncio.create_task(_critical_loop(bot))
     asyncio.create_task(_digest_loop(bot))
     asyncio.create_task(_jobs_loop(bot))
-    logging.info("🤖 Бот v4.1 запущен, polling...")
+    logging.info("🤖 Бот v4.2 запущен, polling...")
     await dp.start_polling(bot)
 
 
