@@ -1,5 +1,5 @@
-# collector/runner.py v2.4 CANON — волны, задачи (+resolve_store v2), барьер, статусы, обслуживание
-import time, logging, sys, json, gc
+# collector/runner.py v2.5 CANON — волны, задачи (+resolve_store в отдельной вкладке), барьер, статусы
+import time, logging, sys, json, gc, re
 from datetime import datetime
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -64,33 +64,37 @@ def point_pass(f):
             logger.error(f"[Runner] {sid}: {e}")
 
 def resolve_store(f, bm, p):
+    """Яндекс.Карт — в ОТДЕЛЬНОЙ вкладке (не трогаем главную на 5ka.ru), координаты → гео-эндпоинт."""
+    raw = p.get("url", "") or ""
+    m = re.search(r"https?://[^\s<>\"']+", raw)
+    url = m.group(0).rstrip(".,;)}]") if m else raw.strip()
     key = p.get("key", "")
-    url = geo.extract_url(p.get("url", ""))
     out = {"ok": False}
-    if not url:
-        out = {"ok": False, "error": "no url in message"}
-        db.sset(f"resolve:{key}", json.dumps(out, ensure_ascii=False))
-        logger.info(f"[Runner] resolve {key}: no url")
+    if not url.startswith("http"):
+        db.sset(f"resolve:{key}", json.dumps({"ok": False, "error": "no_url"}, ensure_ascii=False))
         return
+    logger.info(f"[Runner] resolve {key}: url={url[:80]}")
+    coords = None
     try:
         bm.ensure_ready()
-        page = bm.page
-        page.goto(url, timeout=45000, wait_until="domcontentloaded")
-        time.sleep(3)
-        html = page.content()
-        coords = geo.parse_coords(html) or geo.parse_ll(page.url)
-        if not coords:
-            try:
-                page.goto(url, timeout=45000, wait_until="networkidle")
-                html = page.content()
-                coords = geo.parse_coords(html) or geo.parse_ll(page.url)
-            except Exception:
-                pass
-        logger.info(f"[Runner] resolve {key}: url={url[:60]} coords={coords} html={len(html)}")
+        ctx = bm.page.context
+        yp = ctx.new_page()
+        try:
+            for attempt in range(2):
+                try:
+                    yp.goto(url, timeout=45000, wait_until="domcontentloaded")
+                    break
+                except Exception as e:
+                    logger.warning(f"[Runner] resolve {key}: goto attempt {attempt}: {e}")
+                    time.sleep(2)
+            html = yp.content()
+            coords = geo.parse_coords(html)
+        finally:
+            try: yp.close()
+            except Exception: pass
+        logger.info(f"[Runner] resolve {key}: coords={coords}")
         if coords:
             lon, lat = coords
-            page.goto("https://5d." + "5ka.ru/", timeout=45000, wait_until="domcontentloaded")
-            time.sleep(3)
             r = f._api(geo.GEO_URL.format(lon=lon, lat=lat))
             if r and r.get("s") == 200:
                 data = json.loads(r.get("t") or "[]")
@@ -106,17 +110,11 @@ def resolve_store(f, bm, p):
                         db.upsert_store(sid, str(s.get("sap_code") or sid), city, addr, slon, slat)
                         db.set_store_status(sid, "expected", "system", None, "добавлен по ссылке Яндекс.Карт")
                         out = {"ok": True, "store_id": sid, "address": addr, "city": city}
-                else:
-                    out = {"ok": False, "error": "geo empty", "coords": coords}
-            else:
-                out = {"ok": False, "error": f"geo http {r.get('s') if r else None}", "coords": coords}
-        else:
-            out = {"ok": False, "error": "no coords", "html_len": len(html)}
     except Exception as e:
         logger.error(f"[Runner] resolve {key}: {e}")
         out = {"ok": False, "error": str(e)[:120]}
     db.sset(f"resolve:{key}", json.dumps(out, ensure_ascii=False))
-    logger.info(f"[Runner] resolve {key}: {out.get('ok')} {out.get('error','')}")
+    logger.info(f"[Runner] resolve {key}: ok={out.get('ok')}")
 
 def status_maintenance(f):
     now = db.now_ts()
@@ -195,7 +193,7 @@ def cleanup_job():
 def main():
     db.init_schema()
     scheduler.ensure_today_schedule()
-    logger.info("=== 5ka-collector v2.4 запущен ===")
+    logger.info("=== 5ka-collector v2.5 запущен ===")
     bm = BrowserManager(); f = Fetcher(bm)
     last_cleanup = last_backup = last_maint = ""
     empty_streak = 0
