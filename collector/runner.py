@@ -1,4 +1,4 @@
-# collector/runner.py v2.2 CANON — волны, задачи (ping/refresh/add_store/mass_call/ram_clean/wave_now), барьер, статусы
+# collector/runner.py v2.3 CANON — волны, задачи (+resolve_store), барьер, статусы, обслуживание
 import time, logging, sys, json, gc
 from datetime import datetime
 from pathlib import Path
@@ -11,6 +11,7 @@ from collector.browser import BrowserManager
 from collector.fetcher import Fetcher
 from collector import scheduler, baselines
 from scripts import backup as bkp
+from utils import geo
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(levelname)s: %(message)s")
 logger = logging.getLogger("runner")
@@ -58,9 +59,45 @@ def point_pass(f):
     for sid, pl in by.items():
         try:
             s = f.check_specific_plu(sid, pl)
-            logger.info(f"[Runner] {sid}: найдено {s['found_in_catalog']}/{s['total']}, скидка {s['updated_with_discount']}, без {s['skipped_no_discount']}, пропало {s['missing_in_catalog']}")
+            logger.info(f"[Runner] {sid}: найдено {s['found_in_catalog']}/{s['total']}")
         except Exception as e:
             logger.error(f"[Runner] {sid}: {e}")
+
+def resolve_store(f, bm, p):
+    """Резолв org-ссылки Яндекс.Карт ТЕМ ЖЕ браузером: координаты → гео-эндпоинт → магазин в базе."""
+    url, key = p.get("url", ""), p.get("key", "")
+    out = {"ok": False}
+    try:
+        bm.ensure_ready()
+        page = bm.page
+        page.goto(url, timeout=45000, wait_until="domcontentloaded")
+        html = page.content()
+        coords = geo.parse_coords(html)
+        logger.info(f"[Runner] resolve {key}: coords={coords}")
+        if coords:
+            lon, lat = coords
+            page.goto("https://5d." + "5ka.ru/", timeout=45000, wait_until="domcontentloaded")
+            time.sleep(3)
+            r = f._api(geo.GEO_URL.format(lon=lon, lat=lat))
+            if r and r.get("s") == 200:
+                data = json.loads(r.get("t") or "[]")
+                if isinstance(data, dict): data = data.get("stores") or data.get("items") or []
+                if data:
+                    s = data[0]
+                    sid = str(s.get("id") or s.get("store_id") or s.get("sap_code") or "")
+                    addr = str(s.get("address") or s.get("name") or "")
+                    slon = float(s.get("lon") or s.get("longitude") or lon)
+                    slat = float(s.get("lat") or s.get("latitude") or lat)
+                    city = str(s.get("city") or "Москва")
+                    if sid:
+                        db.upsert_store(sid, str(s.get("sap_code") or sid), city, addr, slon, slat)
+                        db.set_store_status(sid, "expected", "system", None, "добавлен по ссылке Яндекс.Карт")
+                        out = {"ok": True, "store_id": sid, "address": addr, "city": city}
+    except Exception as e:
+        logger.error(f"[Runner] resolve {key}: {e}")
+        out = {"ok": False, "error": str(e)[:120]}
+    db.sset(f"resolve:{key}", json.dumps(out, ensure_ascii=False))
+    logger.info(f"[Runner] resolve {key}: {out.get('ok')}")
 
 def status_maintenance(f):
     now = db.now_ts()
@@ -86,7 +123,7 @@ def status_maintenance(f):
             c = db.get_conn(); c.execute("UPDATE stores SET chronic_count=? WHERE store_id=?", (n, s["store_id"])); c.commit(); c.close()
             db.add_alert(f"🔁 {s['store_id']}: хронический будильник ({n} за 30д)", "warn", s["store_id"])
 
-def run_tasks(f):
+def run_tasks(f, bm):
     t = tasks.next_task()
     if not t: return
     p = json.loads(t["payload_json"] or "{}")
@@ -98,10 +135,12 @@ def run_tasks(f):
         elif t["task_type"] == "ping":
             okp = f.ping_store(p.get("store_id", ""))
             db.sset(f"ping:{p.get('store_id')}", "1" if okp else "0")
+        elif t["task_type"] == "resolve_store":
+            resolve_store(f, bm, p)
         elif t["task_type"] == "wave_now":
             full_pass(f); notify.build_notifications()
         elif t["task_type"] == "ram_clean":
-            before = _ram_mb(); f.browser.stop(); gc.collect(); after = _ram_mb()
+            before = _ram_mb(); bm.stop(); gc.collect(); after = _ram_mb()
             db.sset("ram_clean_result", str(max(0, after - before)))
         elif t["task_type"] == "mass_call":
             city = p.get("city", ""); pct = p.get("pct", 30)
@@ -137,7 +176,7 @@ def cleanup_job():
 def main():
     db.init_schema()
     scheduler.ensure_today_schedule()
-    logger.info("=== 5ka-collector v2.2 запущен ===")
+    logger.info("=== 5ka-collector v2.3 запущен ===")
     bm = BrowserManager(); f = Fetcher(bm)
     last_cleanup = last_backup = last_maint = ""
     empty_streak = 0
@@ -155,7 +194,7 @@ def main():
                 try: status_maintenance(f)
                 except Exception as e: logger.error(f"[Runner] maint: {e}")
                 last_maint = hm
-            run_tasks(f)
+            run_tasks(f, bm)
             if db.kill_switch():
                 time.sleep(5); continue
             if db.sget("parser_pause", "0") == "1":
