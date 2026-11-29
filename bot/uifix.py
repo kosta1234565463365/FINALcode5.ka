@@ -1,4 +1,4 @@
-# bot/uifix.py v1.0 — авто-кнопка «Назад» при вводе, отмена ввода, безопасные edit'ы
+# bot/uifix.py v1.1 — авто-Назад на answer И edit, дедуп приглашений ввода, отмена, безопасные edit'ы
 import logging
 from aiogram import Router, F
 from aiogram.filters import StateFilter, Command
@@ -12,6 +12,15 @@ from bot.handlers.start import show_main
 logger = logging.getLogger(__name__)
 router = Router()
 CANCEL_WORDS = {"назад", "отмена", "cancel", "/cancel", "⬅️ назад", "🔙 назад"}
+_LAST_PROMPT = {}
+
+
+def _is_back_only(markup):
+    try:
+        rows = markup.inline_keyboard
+        return len(rows) == 1 and len(rows[0]) == 1 and rows[0][0].callback_data in ("fsm:cancel", "main:back")
+    except Exception:
+        return False
 
 
 @router.callback_query(F.data == "fsm:cancel")
@@ -36,21 +45,33 @@ async def word_cancel(m: Message, state: FSMContext):
 
 
 def install(bot, dp):
-    """1) под каждым приглашением ввода — кнопка Назад; 2) edit'ы не падают."""
     orig_answer = Message.answer
     orig_edit = Message.edit_text
 
-    async def answer(self, *a, **kw):
+    async def _state_active(self):
         try:
-            if kw.get("reply_markup") is None:
-                ctx = dp.fsm.resolve_context(bot, self.chat.id, self.chat.id)
-                if await ctx.get_state():
-                    kw["reply_markup"] = kb.back("fsm:cancel")
+            ctx = dp.fsm.resolve_context(bot, self.chat.id, self.chat.id)
+            return bool(await ctx.get_state())
         except Exception:
-            pass
+            return False
+
+    async def answer(self, *a, **kw):
+        active = await _state_active(self)
+        if active and (kw.get("reply_markup") is None or _is_back_only(kw.get("reply_markup"))):
+            kw["reply_markup"] = kb.back("fsm:cancel")
+            old = _LAST_PROMPT.get(self.chat.id)
+            if old:
+                try: await bot.delete_message(self.chat.id, old)
+                except Exception: pass
+            m = await orig_answer(self, *a, **kw)
+            _LAST_PROMPT[self.chat.id] = m.message_id
+            return m
         return await orig_answer(self, *a, **kw)
 
     async def edit_text(self, *a, **kw):
+        active = await _state_active(self)
+        if active and kw.get("reply_markup") is None:
+            kw["reply_markup"] = kb.back("fsm:cancel")
         try:
             return await orig_edit(self, *a, **kw)
         except TelegramBadRequest as e:
@@ -64,4 +85,4 @@ def install(bot, dp):
 
     Message.answer = answer
     Message.edit_text = edit_text
-    logger.info("[UIfix] авто-Назад и безопасные edit'ы включены")
+    logger.info("[UIfix] авто-Назад (answer+edit), дедуп приглашений, безопасные edit'ы включены")
