@@ -1,5 +1,5 @@
-# bot/handlers/programming.py v1.0 CANON — пульт: пульс, логи, traceback, RAM (без drop_caches), прокси, службы, БД, KILL SWITCH
-import os, subprocess, shutil
+# bot/handlers/programming.py v1.1 CANON — пульт: пульс, логи, traceback, RAM (без drop_caches), прокси, службы, БД, KILL SWITCH
+import os, subprocess, shutil, asyncio
 from datetime import datetime
 from aiogram import Router, F
 from aiogram.types import CallbackQuery, BufferedInputFile
@@ -20,6 +20,10 @@ def _mem():
             if line.startswith("MemAvailable:"): av = int(line.split()[1]) // 1024
     return tot, av
 
+def _uptime():
+    try: return int(float(open("/proc/uptime").read().split()[0]))
+    except Exception: return 0
+
 def _svc(name):
     try: return subprocess.run(["systemctl", "is-active", name], capture_output=True, text=True, timeout=5).stdout.strip()
     except Exception: return "unknown"
@@ -27,25 +31,30 @@ def _svc(name):
 @router.callback_query(F.data == "prog:main")
 async def pmain(cb: CallbackQuery):
     if not _ok(cb): await cb.answer("Нет доступа", show_alert=True); return
-    tot, av = _mem()
-    used = tot - av
+    tot, av = _mem(); used = tot - av
     du = shutil.disk_usage(str(BASE_DIR))
-    up = int(open("/proc/uptime").read().split()[0])
+    up = _uptime()
+    try: load = os.getloadavg()[0]
+    except Exception: load = 0.0
     c = db.get_conn()
     waves = c.execute("SELECT COUNT(*) c FROM wave_schedule WHERE date=? AND executed=1", (datetime.now(MSK).strftime("%Y-%m-%d"),)).fetchone()["c"]
     tq = c.execute("SELECT COUNT(*) c FROM task_queue WHERE status='pending'").fetchone()["c"]
     errs = c.execute("SELECT COUNT(*) c FROM crash_log WHERE ts>=?", (db.now_ts() - 86400,)).fetchone()["c"]
+    size = os.path.getsize(db.DB_PATH) // 2**20 if os.path.exists(db.DB_PATH) else 0
+    prices = c.execute("SELECT COUNT(*) c FROM prices").fetchone()["c"]
     c.close()
+    pct = used * 100 // tot if tot else 0
     txt = (f"⚙️ ПУЛЬС СИСТЕМЫ И СЕРВЕРА ({datetime.now(MSK).strftime('%d.%m %H:%M')} MSK)\n"
-           f"🖥 Железо VPS:\n• RAM: {used} МБ / {tot} МБ ({used * 100 // tot}%) {'🟢' if used * 100 // tot < CRIT_RAM else '🔴'}\n"
+           f"🖥 Железо VPS:\n• CPU load: {load:.2f}\n• RAM: {used} МБ / {tot} МБ ({pct}%) {'🟢' if pct < CRIT_RAM else '🔴'}\n"
            f"• Диск: {du.used // 2**30} ГБ / {du.total // 2**30} ГБ\n• Uptime: {up // 86400} дн. {up % 86400 // 3600} ч.\n"
            f"🤖 Процессы:\n• Бот (5ka-bot): {_svc('5ka-bot')}\n• Парсер (5ka-collector): {_svc('5ka-collector')}\n"
-           f"📡 Сбор за 24ч:\n• Волн выполнено сегодня: {waves}\n• Очередь задач: {tq} | Ошибок за сутки: {errs}")
+           f"📡 Сбор:\n• Волн выполнено сегодня: {waves}\n• Очередь задач: {tq} | Ошибок за сутки: {errs}\n"
+           f"🗄 БД: {size} МБ | записей prices: {prices} | VACUUM: {db.sget('vacuum_ts', '—')}")
     await cb.message.edit_text(txt, reply_markup=kb.prog_kb()); await cb.answer()
 
 @router.callback_query(F.data == "prog:logs")
 async def plogs(cb: CallbackQuery):
-    r = subprocess.run(["journalctl", "-u", "5ka-collector", "-n", "30", "--no-pager"], capture_output=True, text=True, timeout=10)
+    r = subprocess.run(["journalctl", "-u", "5ka-collector", "-n", "30", "--no-pager"], capture_output=True, text=True, timeout=15)
     lines = []
     for ln in (r.stdout or "").splitlines():
         mark = "🔴" if "ERROR" in ln or "Traceback" in ln else "🟡" if "WARNING" in ln else "🟢"
@@ -56,22 +65,23 @@ async def plogs(cb: CallbackQuery):
 
 @router.callback_query(F.data == "prog:logdl")
 async def plogdl(cb: CallbackQuery):
-    r = subprocess.run(["journalctl", "-u", "5ka-collector", "--since", "today", "--no-pager"], capture_output=True, text=True, timeout=20)
+    r = subprocess.run(["journalctl", "-u", "5ka-collector", "--since", "today", "--no-pager"], capture_output=True, text=True, timeout=25)
     await cb.message.answer_document(BufferedInputFile((r.stdout or "").encode(), filename="collector.log"))
     await cb.answer()
 
 @router.callback_query(F.data == "prog:crash")
 async def pcrash(cb: CallbackQuery):
     c = db.get_conn(); rs = c.execute("SELECT * FROM crash_log ORDER BY id DESC LIMIT 10").fetchall(); c.close()
-    txt = "🚨 Traceback-трекер:\n" + "\n".join(f"{r['service']} | {r['file']}:{r['line']} | {r['error'][:60]}" for r in rs) or "пусто"
+    txt = "🚨 Traceback-трекер:\n" + ("\n".join(f"{r['service']} | {r['file']}:{r['line']} | {(r['error'] or '')[:60]}" for r in rs) or "пусто")
     await cb.message.answer(txt, reply_markup=kb.back("prog:main")); await cb.answer()
 
 @router.callback_query(F.data == "prog:ram")
 async def pram(cb: CallbackQuery):
     tasks.enqueue("ram_clean", {})
     m = await cb.message.answer("🧹 Перезапускаю браузер парсера + gc.collect()…")
+    res = ""
     for _ in range(20):
-        import asyncio; await asyncio.sleep(3)
+        await asyncio.sleep(3)
         res = db.sget("ram_clean_result", "")
         if res: break
     db.sset("ram_clean_result", "")
@@ -81,7 +91,7 @@ async def pram(cb: CallbackQuery):
 @router.callback_query(F.data == "prog:proxy")
 async def pproxy(cb: CallbackQuery):
     c = db.get_conn(); rs = c.execute("SELECT proxy, code, COUNT(*) c FROM proxy_stats GROUP BY proxy, code").fetchall(); c.close()
-    txt = "🌐 Здоровье прокси:\n" + "\n".join(f"{r['proxy'] or 'direct'} | HTTP {r['code']}: {r['c']}" for r in rs) or "нет данных"
+    txt = "🌐 Здоровье прокси:\n" + ("\n".join(f"{r['proxy'] or 'direct'} | HTTP {r['code']}: {r['c']}" for r in rs) or "нет данных")
     await cb.message.answer(txt, reply_markup=kb.back("prog:main")); await cb.answer()
 
 @router.callback_query(F.data == "prog:wave")
