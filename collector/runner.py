@@ -1,4 +1,4 @@
-# collector/runner.py v2.7 CANON — волны, задачи (+resolve_store через Nominatim), барьер, статусы
+# collector/runner.py v2.8 CANON — волны, задачи (+resolve_store: геокод+ретраи+лог), барьер, статусы
 import time, logging, sys, json, gc, re
 from datetime import datetime
 from pathlib import Path
@@ -63,44 +63,69 @@ def point_pass(f):
         except Exception as e:
             logger.error(f"[Runner] {sid}: {e}")
 
+def _clean_addr(raw, url):
+    txt = raw.replace(url, "") if url else raw
+    lines = [l.strip() for l in txt.splitlines() if l.strip()]
+    keep = [l for l in lines if not re.search(r"пятёрочк|пятерочк|супермаркет|яндекс|рейтинг|узнать|отзыв|http", l, re.I)]
+    return ", ".join(keep[:2])
+
+def _geo_stores(f, lon, lat):
+    variants = [
+        geo.GEO_URL.format(lon=lon, lat=lat),
+        geo.GEO_URL.format(lon=lat, lat=lon),
+        "https://5d.5ka.ru/api/orders/v1/orders/stores/?longitude=%s&latitude=%s" % (lon, lat),
+    ]
+    for u in variants:
+        for attempt in range(2):
+            r = f._api(u)
+            if not r:
+                logger.warning(f"[Runner] geo: no response attempt {attempt}")
+                time.sleep(3); continue
+            logger.info(f"[Runner] geo status={r.get('s')} body={str(r.get('t'))[:160]}")
+            if r.get("s") != 200:
+                break
+            try:
+                data = json.loads(r.get("t") or "[]")
+            except Exception:
+                break
+            if isinstance(data, dict):
+                data = data.get("stores") or data.get("items") or data.get("data") or data.get("results") or ([data] if data.get("id") else [])
+            if isinstance(data, list) and data:
+                return data
+            break
+    return []
+
 def resolve_store(f, bm, p):
-    """Адрес из текста шаринга → Nominatim → координаты → гео-эндпоинт Пятёрочки (браузер не трогает Яндекс)."""
     raw = p.get("url", "") or ""
     m = re.search(r"https?://[^\s<>\"']+", raw)
     url = m.group(0).rstrip(".,;)}]") if m else ""
     key = p.get("key", "")
     out = {"ok": False}
-    addr_text = raw.replace(url, "").strip() if url else raw.strip()
-    lines = [l.strip() for l in addr_text.splitlines() if l.strip()]
-    addr = ", ".join(lines[:2])
+    addr = _clean_addr(raw, url)
     city = p.get("city") or "Москва"
-    query = addr
-    if query and city not in query:
-        query = city + ", " + query
+    query = (city + ", " + addr) if addr and city not in addr else addr
     coords = geo.geocode(query)
-    logger.info(f"[Runner] resolve {key}: addr={query!r} coords={coords}")
+    logger.info(f"[Runner] resolve {key}: addr={query!r} nominatim={coords}")
     if coords is None and url:
         coords = geo.parse_coords(geo.fetch_html(url))
-        logger.info(f"[Runner] resolve {key}: html-fallback coords={coords}")
+        logger.info(f"[Runner] resolve {key}: html-fallback={coords}")
     try:
         if coords:
             lon, lat = coords
             bm.ensure_ready()
-            r = f._api(geo.GEO_URL.format(lon=lon, lat=lat))
-            if r and r.get("s") == 200:
-                data = json.loads(r.get("t") or "[]")
-                if isinstance(data, dict): data = data.get("stores") or data.get("items") or []
-                if data:
-                    s = data[0]
-                    sid = str(s.get("id") or s.get("store_id") or s.get("sap_code") or "")
-                    a = str(s.get("address") or s.get("name") or addr or "")
-                    slon = float(s.get("lon") or s.get("longitude") or lon)
-                    slat = float(s.get("lat") or s.get("latitude") or lat)
-                    cty = str(s.get("city") or city)
-                    if sid:
-                        db.upsert_store(sid, str(s.get("sap_code") or sid), cty, a, slon, slat)
-                        db.set_store_status(sid, "expected", "system", None, "добавлен по ссылке Яндекс.Карт")
-                        out = {"ok": True, "store_id": sid, "address": a, "city": cty}
+            data = _geo_stores(f, lon, lat)
+            logger.info(f"[Runner] resolve {key}: geo_stores={len(data)}")
+            if data:
+                s = data[0]
+                sid = str(s.get("id") or s.get("store_id") or s.get("sap_code") or "")
+                a = str(s.get("address") or s.get("name") or addr or "")
+                slon = float(s.get("lon") or s.get("longitude") or lon)
+                slat = float(s.get("lat") or s.get("latitude") or lat)
+                cty = str(s.get("city") or city)
+                if sid:
+                    db.upsert_store(sid, str(s.get("sap_code") or sid), cty, a, slon, slat)
+                    db.set_store_status(sid, "expected", "system", None, "добавлен по ссылке Яндекс.Карт")
+                    out = {"ok": True, "store_id": sid, "address": a, "city": cty}
     except Exception as e:
         logger.error(f"[Runner] resolve {key}: {e}")
         out = {"ok": False, "error": str(e)[:120]}
@@ -184,7 +209,7 @@ def cleanup_job():
 def main():
     db.init_schema()
     scheduler.ensure_today_schedule()
-    logger.info("=== 5ka-collector v2.7 запущен ===")
+    logger.info("=== 5ka-collector v2.8 запущен ===")
     bm = BrowserManager(); f = Fetcher(bm)
     last_cleanup = last_backup = last_maint = ""
     empty_streak = 0
