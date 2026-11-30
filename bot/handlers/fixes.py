@@ -1,4 +1,4 @@
-# bot/handlers/fixes.py v1.4 — патч-раутер + гарантированное добавление магазина по коду
+# bot/handlers/fixes.py v1.5 — патч-раутер + добавление по ссылке (ожидание до 5 мин) + по коду
 import asyncio, json, sys, re
 from aiogram import Router, F
 from aiogram.filters import StateFilter
@@ -223,7 +223,6 @@ async def grant_role(cb, state: FSMContext):
     await cb.bot.send_message(uid, f"✅ Вам выдана роль: {r}. Нажмите /start.")
     await cb.answer("✅ Роль выдана", show_alert=True)
 
-# --- гарантированное добавление по коду ---
 @router.message(StateFilter(AddCode.value))
 async def add_by_code(m: Message, state: FSMContext):
     data = await state.get_data(); await state.clear()
@@ -259,10 +258,10 @@ async def store_link(m: Message, state: FSMContext):
         url = (m.text or "").strip()
         key = str(m.from_user.id)
         db.sset(f"resolve:{key}", "")
-        await m.answer("🔎 Ищу магазин по ссылке (до ~2 мин)…")
+        await m.answer("🔎 Ищу магазин по ссылке Яндекс.Карт (до ~5 мин, ночью дольше)…")
         proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "scripts.resolve_store", url, key, cwd=str(cfg.BASE_DIR))
         res = None
-        for _ in range(60):
+        for _ in range(150):
             await asyncio.sleep(2)
             raw = db.sget(f"resolve:{key}", "")
             if raw:
@@ -274,7 +273,6 @@ async def store_link(m: Message, state: FSMContext):
         if res and res.get("ok"):
             s = db.get_store(res["store_id"])
         else:
-            # НЕ тупик: предлагаем гарантированный путь по коду
             addr = re.sub(r"https?://\S+", "", url).strip()
             await state.set_state(AddCode.value)
             await state.update_data(addr=addr, city="Москва")
