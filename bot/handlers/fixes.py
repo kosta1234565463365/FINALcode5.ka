@@ -1,12 +1,12 @@
-# bot/handlers/fixes.py v1.3 — патч-раутер: каталоги, мёртвые кнопки, карточки, устойчивые разделы,
-# возврат роли, тексты, резолв Яндекс-ссылок (ожидание до 2 мин), надёжная выдача доступа
-import asyncio, json, sys
+# bot/handlers/fixes.py v1.4 — патч-раутер + гарантированное добавление магазина по коду
+import asyncio, json, sys, re
 from aiogram import Router, F
 from aiogram.filters import StateFilter
 from aiogram.types import CallbackQuery, BufferedInputFile, Message
 from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
 
-from core import db, audit
+from core import db, audit, tasks
 from core import config as cfg
 from bot import keyboards as kb, cards, fsm
 from bot.handlers.start import role_of, show_main
@@ -22,6 +22,9 @@ CAT_NAMES = [c.split(" ", 1)[1] for c in kb.CATS]
 OFF = "!"
 _T = {}
 DEFAULTS = {"announce_city": "📢 Объявление для вашего города скоро появится."}
+
+class AddCode(StatesGroup):
+    value = State()
 
 def _cats_raw(u):
     raw = (u["cats_on"] or "").split(",") if u["cats_on"] else list(cfg.DEFAULT_CATS)
@@ -220,6 +223,25 @@ async def grant_role(cb, state: FSMContext):
     await cb.bot.send_message(uid, f"✅ Вам выдана роль: {r}. Нажмите /start.")
     await cb.answer("✅ Роль выдана", show_alert=True)
 
+# --- гарантированное добавление по коду ---
+@router.message(StateFilter(AddCode.value))
+async def add_by_code(m: Message, state: FSMContext):
+    data = await state.get_data(); await state.clear()
+    code = (m.text or "").strip().upper()
+    if not re.fullmatch(r"[A-Z0-9]{4}", code):
+        await m.answer("Код — 4 символа (латиница/цифры), есть на чеке и ценнике. Пришлите код:")
+        return
+    addr = data.get("addr", "")
+    city = data.get("city", "Москва")
+    s = db.get_store(code)
+    if not s:
+        db.upsert_store(code, code, city, addr or f"магазин {code}", 0, 0)
+        db.set_store_status(code, "expected", "system", m.from_user.id, "добавлен по коду")
+        s = db.get_store(code)
+    tasks.enqueue("add_store", {"store_id": code}, priority=tasks.P_ADD)
+    audit.log(m.from_user.id, "store_add_by_code", "store", code)
+    await m.answer(f"✅ Магазин {code} добавлен ({s['address']}). Проверка ответа и ценников запущена.")
+
 @router.message(StateFilter(fsm.StoreForm.link))
 async def store_link(m: Message, state: FSMContext):
     data = await state.get_data(); await state.clear()
@@ -237,7 +259,7 @@ async def store_link(m: Message, state: FSMContext):
         url = (m.text or "").strip()
         key = str(m.from_user.id)
         db.sset(f"resolve:{key}", "")
-        await m.answer("🔎 Ищу магазин по ссылке Яндекс.Карт (ночью до ~2 мин: холодный старт браузера)…")
+        await m.answer("🔎 Ищу магазин по ссылке (до ~2 мин)…")
         proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "scripts.resolve_store", url, key, cwd=str(cfg.BASE_DIR))
         res = None
         for _ in range(60):
@@ -252,7 +274,11 @@ async def store_link(m: Message, state: FSMContext):
         if res and res.get("ok"):
             s = db.get_store(res["store_id"])
         else:
-            await m.answer("Магазин не найден, пожалуйста попробуйте отправить еще раз.", reply_markup=kb.back("stores:net"))
+            # НЕ тупик: предлагаем гарантированный путь по коду
+            addr = re.sub(r"https?://\S+", "", url).strip()
+            await state.set_state(AddCode.value)
+            await state.update_data(addr=addr, city="Москва")
+            await m.answer("По ссылке автоматически определить не удалось.\n🔢 Пришлите КОД магазина (4 символа, есть на чеке/ценнике) — добавлю по коду:")
             return
     if s is None:
         await m.answer("Магазин не найден, пожалуйста попробуйте отправить еще раз.", reply_markup=kb.back("stores:net"))
@@ -263,7 +289,6 @@ async def store_link(m: Message, state: FSMContext):
         return
     if ctx == "add":
         if s["status"] == "deleted": db.set_store_status(s["store_id"], "expected", role, uid, "повторное добавление")
-        from core import tasks
         tasks.enqueue("add_store", {"store_id": s["store_id"]}, priority=tasks.P_ADD)
         audit.log(uid, "store_add_queued", "store", s["store_id"])
         await m.answer(f"Найден магазин:\n{s['address']}\n✅ Проверка ответа и ценников запущена.")
