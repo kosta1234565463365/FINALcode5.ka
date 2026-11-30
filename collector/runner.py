@@ -1,4 +1,4 @@
-# collector/runner.py v2.8 CANON — волны, задачи (+resolve_store: геокод+ретраи+лог), барьер, статусы
+# collector/runner.py v2.9 CANON — волны, задачи (+resolve_store: HTTP-координаты + прогрев + повторы гео), барьер, статусы
 import time, logging, sys, json, gc, re
 from datetime import datetime
 from pathlib import Path
@@ -69,6 +69,26 @@ def _clean_addr(raw, url):
     keep = [l for l in lines if not re.search(r"пятёрочк|пятерочк|супермаркет|яндекс|рейтинг|узнать|отзыв|http", l, re.I)]
     return ", ".join(keep[:2])
 
+def _warm(f, bm):
+    """Прогрев браузера с повторами + проверка сессии контрольным запросом."""
+    for attempt in range(3):
+        try:
+            bm.ensure_ready()
+            known = db.stores_by_status("active") + db.stores_by_status("expected")
+            if known:
+                if f.ping_store(known[0]["store_id"]):
+                    return True
+                logger.warning(f"[Runner] warm: сессия битая, перезапуск браузера (попытка {attempt})")
+                bm.stop()
+            else:
+                return True
+        except Exception as e:
+            logger.warning(f"[Runner] warm attempt {attempt}: {e}")
+            try: bm.stop()
+            except Exception: pass
+        time.sleep(4)
+    return False
+
 def _geo_stores(f, lon, lat):
     variants = [
         geo.GEO_URL.format(lon=lon, lat=lat),
@@ -76,12 +96,12 @@ def _geo_stores(f, lon, lat):
         "https://5d.5ka.ru/api/orders/v1/orders/stores/?longitude=%s&latitude=%s" % (lon, lat),
     ]
     for u in variants:
-        for attempt in range(2):
+        for attempt in range(3):
             r = f._api(u)
             if not r:
-                logger.warning(f"[Runner] geo: no response attempt {attempt}")
-                time.sleep(3); continue
-            logger.info(f"[Runner] geo status={r.get('s')} body={str(r.get('t'))[:160]}")
+                logger.warning(f"[Runner] geo: нет ответа (попытка {attempt})")
+                time.sleep(4); continue
+            logger.info(f"[Runner] geo status={r.get('s')} body={str(r.get('t'))[:200]}")
             if r.get("s") != 200:
                 break
             try:
@@ -89,7 +109,8 @@ def _geo_stores(f, lon, lat):
             except Exception:
                 break
             if isinstance(data, dict):
-                data = data.get("stores") or data.get("items") or data.get("data") or data.get("results") or ([data] if data.get("id") else [])
+                data = (data.get("stores") or data.get("items") or data.get("data")
+                        or data.get("results") or ([data] if data.get("id") else []))
             if isinstance(data, list) and data:
                 return data
             break
@@ -108,11 +129,12 @@ def resolve_store(f, bm, p):
     logger.info(f"[Runner] resolve {key}: addr={query!r} nominatim={coords}")
     if coords is None and url:
         coords = geo.parse_coords(geo.fetch_html(url))
-        logger.info(f"[Runner] resolve {key}: html-fallback={coords}")
+        logger.info(f"[Runner] resolve {key}: yandex-http={coords}")
     try:
         if coords:
             lon, lat = coords
-            bm.ensure_ready()
+            if not _warm(f, bm):
+                logger.error(f"[Runner] resolve {key}: браузер не прогрелся")
             data = _geo_stores(f, lon, lat)
             logger.info(f"[Runner] resolve {key}: geo_stores={len(data)}")
             if data:
@@ -209,7 +231,7 @@ def cleanup_job():
 def main():
     db.init_schema()
     scheduler.ensure_today_schedule()
-    logger.info("=== 5ka-collector v2.8 запущен ===")
+    logger.info("=== 5ka-collector v2.9 запущен ===")
     bm = BrowserManager(); f = Fetcher(bm)
     last_cleanup = last_backup = last_maint = ""
     empty_streak = 0
