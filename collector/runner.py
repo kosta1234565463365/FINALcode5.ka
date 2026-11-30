@@ -1,4 +1,4 @@
-# collector/runner.py v3.1 CANON — браузер тёплый с загрузки; резолв ссылки быстрый; волны по канону
+# collector/runner.py v3.2 CANON — браузер тёплый с загрузки; резолв быстрый (гео без лишних повторов); волны по канону
 import time, logging, sys, json, gc, re
 from datetime import datetime
 from pathlib import Path
@@ -84,22 +84,20 @@ def _geo_stores(f, lon, lat):
         "https://5d.5ka.ru/api/orders/v1/orders/stores/?longitude=%s&latitude=%s" % (lon, lat),
     ]
     for u in variants:
-        for attempt in range(3):
-            r = f._api(u)
-            if not r:
-                logger.warning(f"[Runner] geo: нет ответа (попытка {attempt})")
-                time.sleep(3); continue
-            logger.info(f"[Runner] geo status={r.get('s')} body={str(r.get('t'))[:200]}")
-            if r.get("s") != 200:
-                break
-            try:
-                data = json.loads(r.get("t") or "[]")
-            except Exception:
-                break
-            stores = _as_store_list(data)
-            if stores:
-                return stores
-            break
+        r = f._api(u)
+        if not r:
+            logger.warning("[Runner] geo: нет ответа")
+            continue
+        logger.info(f"[Runner] geo status={r.get('s')} body={str(r.get('t'))[:200]}")
+        if r.get("s") != 200:
+            continue
+        try:
+            data = json.loads(r.get("t") or "[]")
+        except Exception:
+            continue
+        stores = _as_store_list(data)
+        if stores:
+            return stores
     return []
 
 def resolve_store(f, bm, p):
@@ -119,7 +117,7 @@ def resolve_store(f, bm, p):
     try:
         if coords:
             lon, lat = coords
-            bm.ensure_ready()   # браузер уже тёплый с загрузки → быстро
+            bm.ensure_ready()
             data = _geo_stores(f, lon, lat)
             logger.info(f"[Runner] resolve {key}: geo_stores={len(data)}")
             if data:
@@ -216,10 +214,10 @@ def cleanup_job():
 def main():
     db.init_schema()
     scheduler.ensure_today_schedule()
-    logger.info("=== 5ka-collector v3.1 запущен ===")
+    logger.info("=== 5ka-collector v3.2 запущен ===")
     bm = BrowserManager(); f = Fetcher(bm)
     try:
-        bm.ensure_ready()   # прогрев ОДИН раз при старте → дальше резолв быстрый
+        bm.ensure_ready()
         logger.info("[Runner] браузер прогрет при старте")
     except Exception as e:
         logger.error(f"[Runner] стартовый прогрев: {e}")
@@ -247,7 +245,7 @@ def main():
             if db.sget("call_barrier", "0") == "1":
                 time.sleep(5); continue
             if scheduler.is_sleep_window():
-                time.sleep(60); continue   # волны ночью не идут, но браузер НЕ останавливаем
+                time.sleep(60); continue
             secs = scheduler.seconds_until_next_wave()
             if secs is None:
                 time.sleep(60); continue
