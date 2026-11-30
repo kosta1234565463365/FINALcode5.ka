@@ -1,4 +1,4 @@
-# collector/runner.py v3.0 CANON — волны, задачи (+resolve_store: одиночный объект магазина), барьер, статусы
+# collector/runner.py v3.1 CANON — браузер тёплый с загрузки; резолв ссылки быстрый; волны по канону
 import time, logging, sys, json, gc, re
 from datetime import datetime
 from pathlib import Path
@@ -69,27 +69,7 @@ def _clean_addr(raw, url):
     keep = [l for l in lines if not re.search(r"пятёрочк|пятерочк|супермаркет|яндекс|рейтинг|узнать|отзыв|http", l, re.I)]
     return ", ".join(keep[:2])
 
-def _warm(f, bm):
-    for attempt in range(3):
-        try:
-            bm.ensure_ready()
-            known = db.stores_by_status("active") + db.stores_by_status("expected")
-            if known:
-                if f.ping_store(known[0]["store_id"]):
-                    return True
-                logger.warning(f"[Runner] warm: сессия битая, перезапуск браузера (попытка {attempt})")
-                bm.stop()
-            else:
-                return True
-        except Exception as e:
-            logger.warning(f"[Runner] warm attempt {attempt}: {e}")
-            try: bm.stop()
-            except Exception: pass
-        time.sleep(4)
-    return False
-
 def _as_store_list(data):
-    """Эндпоинт отдаёт ОДИН объект магазина (sap_code/shop_address) либо список/обёртку."""
     if isinstance(data, dict):
         if data.get("sap_code") or data.get("shop_address") or data.get("id"):
             return [data]
@@ -102,14 +82,13 @@ def _geo_stores(f, lon, lat):
     variants = [
         geo.GEO_URL.format(lon=lon, lat=lat),
         "https://5d.5ka.ru/api/orders/v1/orders/stores/?longitude=%s&latitude=%s" % (lon, lat),
-        geo.GEO_URL.format(lon=lat, lat=lon),
     ]
     for u in variants:
         for attempt in range(3):
             r = f._api(u)
             if not r:
                 logger.warning(f"[Runner] geo: нет ответа (попытка {attempt})")
-                time.sleep(4); continue
+                time.sleep(3); continue
             logger.info(f"[Runner] geo status={r.get('s')} body={str(r.get('t'))[:200]}")
             if r.get("s") != 200:
                 break
@@ -140,8 +119,7 @@ def resolve_store(f, bm, p):
     try:
         if coords:
             lon, lat = coords
-            if not _warm(f, bm):
-                logger.error(f"[Runner] resolve {key}: браузер не прогрелся")
+            bm.ensure_ready()   # браузер уже тёплый с загрузки → быстро
             data = _geo_stores(f, lon, lat)
             logger.info(f"[Runner] resolve {key}: geo_stores={len(data)}")
             if data:
@@ -202,7 +180,7 @@ def run_tasks(f, bm):
         elif t["task_type"] == "wave_now":
             full_pass(f); notify.build_notifications()
         elif t["task_type"] == "ram_clean":
-            before = _ram_mb(); bm.stop(); gc.collect(); after = _ram_mb()
+            before = _ram_mb(); bm.stop(); gc.collect(); bm.ensure_ready(); after = _ram_mb()
             db.sset("ram_clean_result", str(max(0, after - before)))
         elif t["task_type"] == "mass_call":
             city = p.get("city", ""); pct = p.get("pct", 30)
@@ -238,8 +216,13 @@ def cleanup_job():
 def main():
     db.init_schema()
     scheduler.ensure_today_schedule()
-    logger.info("=== 5ka-collector v3.0 запущен ===")
+    logger.info("=== 5ka-collector v3.1 запущен ===")
     bm = BrowserManager(); f = Fetcher(bm)
+    try:
+        bm.ensure_ready()   # прогрев ОДИН раз при старте → дальше резолв быстрый
+        logger.info("[Runner] браузер прогрет при старте")
+    except Exception as e:
+        logger.error(f"[Runner] стартовый прогрев: {e}")
     last_cleanup = last_backup = last_maint = ""
     empty_streak = 0
     try:
@@ -264,8 +247,7 @@ def main():
             if db.sget("call_barrier", "0") == "1":
                 time.sleep(5); continue
             if scheduler.is_sleep_window():
-                if bm._is_alive: bm.stop()
-                time.sleep(60); continue
+                time.sleep(60); continue   # волны ночью не идут, но браузер НЕ останавливаем
             secs = scheduler.seconds_until_next_wave()
             if secs is None:
                 time.sleep(60); continue
