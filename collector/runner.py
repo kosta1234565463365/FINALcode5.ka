@@ -1,4 +1,4 @@
-# collector/runner.py v2.9 CANON — волны, задачи (+resolve_store: HTTP-координаты + прогрев + повторы гео), барьер, статусы
+# collector/runner.py v3.0 CANON — волны, задачи (+resolve_store: одиночный объект магазина), барьер, статусы
 import time, logging, sys, json, gc, re
 from datetime import datetime
 from pathlib import Path
@@ -70,7 +70,6 @@ def _clean_addr(raw, url):
     return ", ".join(keep[:2])
 
 def _warm(f, bm):
-    """Прогрев браузера с повторами + проверка сессии контрольным запросом."""
     for attempt in range(3):
         try:
             bm.ensure_ready()
@@ -89,11 +88,21 @@ def _warm(f, bm):
         time.sleep(4)
     return False
 
+def _as_store_list(data):
+    """Эндпоинт отдаёт ОДИН объект магазина (sap_code/shop_address) либо список/обёртку."""
+    if isinstance(data, dict):
+        if data.get("sap_code") or data.get("shop_address") or data.get("id"):
+            return [data]
+        data = (data.get("stores") or data.get("items") or data.get("data") or data.get("results") or [])
+    if isinstance(data, list):
+        return [x for x in data if isinstance(x, dict)]
+    return []
+
 def _geo_stores(f, lon, lat):
     variants = [
         geo.GEO_URL.format(lon=lon, lat=lat),
-        geo.GEO_URL.format(lon=lat, lat=lon),
         "https://5d.5ka.ru/api/orders/v1/orders/stores/?longitude=%s&latitude=%s" % (lon, lat),
+        geo.GEO_URL.format(lon=lat, lat=lon),
     ]
     for u in variants:
         for attempt in range(3):
@@ -108,11 +117,9 @@ def _geo_stores(f, lon, lat):
                 data = json.loads(r.get("t") or "[]")
             except Exception:
                 break
-            if isinstance(data, dict):
-                data = (data.get("stores") or data.get("items") or data.get("data")
-                        or data.get("results") or ([data] if data.get("id") else []))
-            if isinstance(data, list) and data:
-                return data
+            stores = _as_store_list(data)
+            if stores:
+                return stores
             break
     return []
 
@@ -139,11 +146,11 @@ def resolve_store(f, bm, p):
             logger.info(f"[Runner] resolve {key}: geo_stores={len(data)}")
             if data:
                 s = data[0]
-                sid = str(s.get("id") or s.get("store_id") or s.get("sap_code") or "")
-                a = str(s.get("address") or s.get("name") or addr or "")
+                sid = str(s.get("sap_code") or s.get("id") or s.get("store_id") or "")
+                a = str(s.get("shop_address") or s.get("address") or s.get("name") or addr or "")
                 slon = float(s.get("lon") or s.get("longitude") or lon)
                 slat = float(s.get("lat") or s.get("latitude") or lat)
-                cty = str(s.get("city") or city)
+                cty = str(s.get("store_city") or s.get("city") or city)
                 if sid:
                     db.upsert_store(sid, str(s.get("sap_code") or sid), cty, a, slon, slat)
                     db.set_store_status(sid, "expected", "system", None, "добавлен по ссылке Яндекс.Карт")
@@ -231,7 +238,7 @@ def cleanup_job():
 def main():
     db.init_schema()
     scheduler.ensure_today_schedule()
-    logger.info("=== 5ka-collector v2.9 запущен ===")
+    logger.info("=== 5ka-collector v3.0 запущен ===")
     bm = BrowserManager(); f = Fetcher(bm)
     last_cleanup = last_backup = last_maint = ""
     empty_streak = 0
