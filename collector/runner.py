@@ -1,4 +1,4 @@
-# collector/runner.py v3.2 CANON — браузер тёплый с загрузки; резолв быстрый (гео без лишних повторов); волны по канону
+# collector/runner.py v3.3 CANON — резолв ссылки со сверкой адреса (точный магазин), браузер тёплый с загрузки
 import time, logging, sys, json, gc, re
 from datetime import datetime
 from pathlib import Path
@@ -23,6 +23,13 @@ def _ram_mb():
         for line in f:
             if line.startswith("MemAvailable:"): return int(line.split()[1]) // 1024
     return 0
+
+def _norm_addr(s):
+    s = (s or "").lower()
+    s = re.sub(r"г\s*москва|москва|россия", "", s)
+    s = re.sub(r"ул\.?|улица|д\.?|дом|к\.?|корпус|стр\.?|строение", "", s)
+    s = re.sub(r"[^a-zа-я0-9]", "", s)
+    return s
 
 def full_stores():
     c = db.get_conn()
@@ -86,8 +93,7 @@ def _geo_stores(f, lon, lat):
     for u in variants:
         r = f._api(u)
         if not r:
-            logger.warning("[Runner] geo: нет ответа")
-            continue
+            logger.warning("[Runner] geo: нет ответа"); continue
         logger.info(f"[Runner] geo status={r.get('s')} body={str(r.get('t'))[:200]}")
         if r.get("s") != 200:
             continue
@@ -106,11 +112,11 @@ def resolve_store(f, bm, p):
     url = m.group(0).rstrip(".,;)}]") if m else ""
     key = p.get("key", "")
     out = {"ok": False}
-    addr = _clean_addr(raw, url)
+    link_addr = _clean_addr(raw, url)
     city = p.get("city") or "Москва"
-    query = (city + ", " + addr) if addr and city not in addr else addr
+    query = (city + ", " + link_addr) if link_addr and city not in link_addr else link_addr
     coords = geo.geocode(query)
-    logger.info(f"[Runner] resolve {key}: addr={query!r} nominatim={coords}")
+    logger.info(f"[Runner] resolve {key}: link_addr={link_addr!r} nominatim={coords}")
     if coords is None and url:
         coords = geo.parse_coords(geo.fetch_html(url))
         logger.info(f"[Runner] resolve {key}: yandex-http={coords}")
@@ -123,19 +129,24 @@ def resolve_store(f, bm, p):
             if data:
                 s = data[0]
                 sid = str(s.get("sap_code") or s.get("id") or s.get("store_id") or "")
-                a = str(s.get("shop_address") or s.get("address") or s.get("name") or addr or "")
+                a = str(s.get("shop_address") or s.get("address") or s.get("name") or link_addr or "")
                 slon = float(s.get("lon") or s.get("longitude") or lon)
                 slat = float(s.get("lat") or s.get("latitude") or lat)
                 cty = str(s.get("store_city") or s.get("city") or city)
+                exact = bool(link_addr) and (_norm_addr(link_addr) == _norm_addr(a)
+                                            or _norm_addr(link_addr) in _norm_addr(a)
+                                            or _norm_addr(a) in _norm_addr(link_addr))
+                logger.info(f"[Runner] resolve {key}: exact={exact} link={_norm_addr(link_addr)} got={_norm_addr(a)}")
                 if sid:
                     db.upsert_store(sid, str(s.get("sap_code") or sid), cty, a, slon, slat)
                     db.set_store_status(sid, "expected", "system", None, "добавлен по ссылке Яндекс.Карт")
-                    out = {"ok": True, "store_id": sid, "address": a, "city": cty}
+                    out = {"ok": True, "store_id": sid, "address": a, "city": cty,
+                           "exact": exact, "link_address": link_addr}
     except Exception as e:
         logger.error(f"[Runner] resolve {key}: {e}")
         out = {"ok": False, "error": str(e)[:120]}
     db.sset(f"resolve:{key}", json.dumps(out, ensure_ascii=False))
-    logger.info(f"[Runner] resolve {key}: ok={out.get('ok')}")
+    logger.info(f"[Runner] resolve {key}: ok={out.get('ok')} exact={out.get('exact')}")
 
 def status_maintenance(f):
     now = db.now_ts()
@@ -214,11 +225,10 @@ def cleanup_job():
 def main():
     db.init_schema()
     scheduler.ensure_today_schedule()
-    logger.info("=== 5ka-collector v3.2 запущен ===")
+    logger.info("=== 5ka-collector v3.3 запущен ===")
     bm = BrowserManager(); f = Fetcher(bm)
     try:
-        bm.ensure_ready()
-        logger.info("[Runner] браузер прогрет при старте")
+        bm.ensure_ready(); logger.info("[Runner] браузер прогрет при старте")
     except Exception as e:
         logger.error(f"[Runner] стартовый прогрев: {e}")
     last_cleanup = last_backup = last_maint = ""
