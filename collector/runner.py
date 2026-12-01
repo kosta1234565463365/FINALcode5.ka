@@ -1,4 +1,4 @@
-# collector/runner.py v3.6 CANON — keepalive сессии, мягкое обновление _SPUID, быстрый резолв, гигиена браузеров
+# collector/runner.py v3.7 CANON — ночью браузер остановлен (экономия RAM, бот быстрый), днём тёплый
 import time, logging, sys, json, gc, re, subprocess
 from datetime import datetime
 from pathlib import Path
@@ -32,7 +32,6 @@ def _has_spuid(bm):
         return False
 
 def _refresh_session(bm, tries=2):
-    """Мягкое обновление _SPUID: reload/ожидание, БЕЗ destructive-перезапусков."""
     for t in range(tries):
         try:
             bm.ensure_ready()
@@ -255,16 +254,18 @@ def cleanup_job():
 def main():
     db.init_schema()
     scheduler.ensure_today_schedule()
-    logger.info("=== 5ka-collector v3.6 запущен ===")
-    # гигиена: убрать висячие браузеры от прошлых рестартов, чтобы не забивать RAM
+    logger.info("=== 5ka-collector v3.7 запущен ===")
     subprocess.run(["pkill", "-f", "camoufox"], capture_output=True)
     subprocess.run(["pkill", "-f", "firefox"], capture_output=True)
     time.sleep(2)
     bm = BrowserManager(); f = Fetcher(bm)
-    try:
-        _refresh_session(bm, tries=2); logger.info("[Runner] браузер прогрет при старте")
-    except Exception as e:
-        logger.error(f"[Runner] стартовый прогрев: {e}")
+    if not scheduler.is_sleep_window():
+        try:
+            _refresh_session(bm, tries=2); logger.info("[Runner] браузер прогрет при старте")
+        except Exception as e:
+            logger.error(f"[Runner] стартовый прогрев: {e}")
+    else:
+        logger.info("[Runner] ночь: браузер не стартуем (экономия RAM, бот быстрый)")
     last_cleanup = last_backup = last_maint = last_keepalive = ""
     empty_streak = 0
     try:
@@ -281,8 +282,7 @@ def main():
                 try: status_maintenance(f)
                 except Exception as e: logger.error(f"[Runner] maint: {e}")
                 last_maint = hm
-            # keepalive: раз в 10 мин мягко держим сессию живой (без перезапусков)
-            if now.minute % 10 == 0 and last_keepalive != hm:
+            if not scheduler.is_sleep_window() and now.minute % 10 == 0 and last_keepalive != hm:
                 last_keepalive = hm
                 if bm._is_alive and not _has_spuid(bm):
                     _refresh_session(bm, tries=1)
@@ -294,6 +294,7 @@ def main():
             if db.sget("call_barrier", "0") == "1":
                 time.sleep(5); continue
             if scheduler.is_sleep_window():
+                if bm._is_alive: bm.stop()   # ночью освобождаем RAM → бот быстрый
                 time.sleep(60); continue
             secs = scheduler.seconds_until_next_wave()
             if secs is None:
