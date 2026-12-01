@@ -1,5 +1,5 @@
-# collector/runner.py v3.7 CANON — ночью браузер остановлен (экономия RAM, бот быстрый), днём тёплый
-import time, logging, sys, json, gc, re, subprocess
+# collector/runner.py v3.8 CANON — резолв ссылки через сохранённый _SPUID (HTTP), браузер только для обновления cookie
+import time, logging, sys, json, gc, re, subprocess, urllib.request
 from datetime import datetime
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -25,6 +25,15 @@ def _ram_mb():
             if line.startswith("MemAvailable:"): return int(line.split()[1]) // 1024
     return 0
 
+def _save_spuid(bm):
+    try:
+        for c in bm.page.context.cookies():
+            if c.get("name") == "_SPUID":
+                db.sset("spuid", c["value"]); return True
+    except Exception:
+        pass
+    return False
+
 def _has_spuid(bm):
     try:
         return any(c.get("name") == "_SPUID" for c in bm.page.context.cookies())
@@ -38,7 +47,7 @@ def _refresh_session(bm, tries=2):
         except Exception as e:
             logger.warning(f"[Runner] session ensure_ready: {e}")
         if _has_spuid(bm):
-            return True
+            _save_spuid(bm); return True
         try:
             bm.page.goto(HOST, timeout=30000, wait_until="domcontentloaded")
         except Exception as e:
@@ -46,8 +55,28 @@ def _refresh_session(bm, tries=2):
         for _ in range(15):
             time.sleep(2)
             if _has_spuid(bm):
-                return True
+                _save_spuid(bm); return True
     return _has_spuid(bm)
+
+def _geo_http(lon, lat):
+    """Гео-запрос обычным HTTP с сохранённым cookie _SPUID — без живого браузера."""
+    sp = db.sget("spuid", "")
+    if not sp:
+        return []
+    urls = [geo.GEO_URL.format(lon=lon, lat=lat),
+            "https://5d.5ka.ru/api/orders/v1/orders/stores/?longitude=%s&latitude=%s" % (lon, lat)]
+    for u in urls:
+        try:
+            req = urllib.request.Request(u, headers={**geo.UA, "Cookie": f"_SPUID={sp}", "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = json.loads(r.read().decode("utf-8", "ignore"))
+            st = _as_store_list(data)
+            logger.info(f"[Runner] geo_http: stores={len(st)}")
+            if st:
+                return st
+        except Exception as e:
+            logger.warning(f"[Runner] geo_http: {e}")
+    return []
 
 def _norm_addr(s):
     s = (s or "").lower()
@@ -111,10 +140,8 @@ def _as_store_list(data):
     return []
 
 def _geo_stores(f, bm, lon, lat):
-    variants = [
-        geo.GEO_URL.format(lon=lon, lat=lat),
-        "https://5d.5ka.ru/api/orders/v1/orders/stores/?longitude=%s&latitude=%s" % (lon, lat),
-    ]
+    variants = [geo.GEO_URL.format(lon=lon, lat=lat),
+                "https://5d.5ka.ru/api/orders/v1/orders/stores/?longitude=%s&latitude=%s" % (lon, lat)]
     for attempt in range(2):
         if not _has_spuid(bm):
             _refresh_session(bm, tries=1)
@@ -131,7 +158,7 @@ def _geo_stores(f, bm, lon, lat):
                 continue
             stores = _as_store_list(data)
             if stores:
-                return stores
+                _save_spuid(bm); return stores
         time.sleep(2)
     return []
 
@@ -152,9 +179,9 @@ def resolve_store(f, bm, p):
     try:
         if coords:
             lon, lat = coords
-            if not _has_spuid(bm):
-                _refresh_session(bm, tries=1)
-            data = _geo_stores(f, bm, lon, lat)
+            data = _geo_http(lon, lat)              # быстрый путь: HTTP + сохранённый cookie
+            if not data:
+                data = _geo_stores(f, bm, lon, lat)  # запасной: живой браузер
             logger.info(f"[Runner] resolve {key}: geo_stores={len(data)}")
             if data:
                 s = data[0]
@@ -254,7 +281,7 @@ def cleanup_job():
 def main():
     db.init_schema()
     scheduler.ensure_today_schedule()
-    logger.info("=== 5ka-collector v3.7 запущен ===")
+    logger.info("=== 5ka-collector v3.8 запущен ===")
     subprocess.run(["pkill", "-f", "camoufox"], capture_output=True)
     subprocess.run(["pkill", "-f", "firefox"], capture_output=True)
     time.sleep(2)
@@ -265,7 +292,7 @@ def main():
         except Exception as e:
             logger.error(f"[Runner] стартовый прогрев: {e}")
     else:
-        logger.info("[Runner] ночь: браузер не стартуем (экономия RAM, бот быстрый)")
+        logger.info("[Runner] ночь: браузер не стартуем (экономия RAM)")
     last_cleanup = last_backup = last_maint = last_keepalive = ""
     empty_streak = 0
     try:
@@ -284,8 +311,9 @@ def main():
                 last_maint = hm
             if not scheduler.is_sleep_window() and now.minute % 10 == 0 and last_keepalive != hm:
                 last_keepalive = hm
-                if bm._is_alive and not _has_spuid(bm):
-                    _refresh_session(bm, tries=1)
+                if bm._is_alive:
+                    if not _has_spuid(bm): _refresh_session(bm, tries=1)
+                    else: _save_spuid(bm)
             run_tasks(f, bm)
             if db.kill_switch():
                 time.sleep(5); continue
@@ -294,7 +322,7 @@ def main():
             if db.sget("call_barrier", "0") == "1":
                 time.sleep(5); continue
             if scheduler.is_sleep_window():
-                if bm._is_alive: bm.stop()   # ночью освобождаем RAM → бот быстрый
+                if bm._is_alive: bm.stop()
                 time.sleep(60); continue
             secs = scheduler.seconds_until_next_wave()
             if secs is None:
@@ -307,7 +335,7 @@ def main():
             n = wave["wave_number"]
             logger.info(f"[Runner] === ВОЛНА {n} в {wave['actual_time']} ===")
             try:
-                bm.ensure_ready()
+                bm.ensure_ready(); _save_spuid(bm)
                 total = point_pass(f) if n == 2 else full_pass(f)
                 if n != 2:
                     empty_streak = empty_streak + 1 if not total else 0
