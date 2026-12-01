@@ -1,4 +1,4 @@
-# bot/handlers/fixes.py v1.5 — патч-раутер + добавление по ссылке (ожидание до 5 мин) + по коду
+# bot/handlers/fixes.py v1.6 — патч-раутер + добавление по ссылке (точный/оба адреса) + по коду
 import asyncio, json, sys, re
 from aiogram import Router, F
 from aiogram.filters import StateFilter
@@ -258,7 +258,7 @@ async def store_link(m: Message, state: FSMContext):
         url = (m.text or "").strip()
         key = str(m.from_user.id)
         db.sset(f"resolve:{key}", "")
-        await m.answer("🔎 Ищу магазин по ссылке Яндекс.Карт (до ~5 мин, ночью дольше)…")
+        await m.answer("🔎 Ищу магазин по ссылке Яндекс.Карт (до ~5 мин)…")
         proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "scripts.resolve_store", url, key, cwd=str(cfg.BASE_DIR))
         res = None
         for _ in range(150):
@@ -272,6 +272,14 @@ async def store_link(m: Message, state: FSMContext):
         except Exception: pass
         if res and res.get("ok"):
             s = db.get_store(res["store_id"])
+            if ctx == "add":
+                if res.get("exact"):
+                    await m.answer(f"✅ Найден ТОЧНЫЙ магазин из ссылки:\n{s['address']}\nПроверка ответа и ценников запущена.")
+                else:
+                    await m.answer(f"🔗 Ссылка указывает на: {res.get('link_address','')}\n🏪 В каталоге 5ка эту точку обслуживает: {s['address']}\nДобавлен магазин каталога (реальный, мониторится).")
+                tasks.enqueue("add_store", {"store_id": s["store_id"]}, priority=tasks.P_ADD)
+                audit.log(m.from_user.id, "store_add_queued", "store", s["store_id"])
+                return
         else:
             addr = re.sub(r"https?://\S+", "", url).strip()
             await state.set_state(AddCode.value)
