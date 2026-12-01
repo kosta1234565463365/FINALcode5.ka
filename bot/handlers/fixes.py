@@ -1,10 +1,9 @@
-# bot/handlers/fixes.py v1.6 — патч-раутер + добавление по ссылке (точный/оба адреса) + по коду
-import asyncio, json, sys, re
+# bot/handlers/fixes.py v2.0 — патч-раутер; добавление по ссылке МГНОВЕННО (без браузера/IPC), активация днём
+import re, hashlib
 from aiogram import Router, F
 from aiogram.filters import StateFilter
 from aiogram.types import CallbackQuery, BufferedInputFile, Message
 from aiogram.fsm.context import FSMContext
-from aiogram.fsm.state import State, StatesGroup
 
 from core import db, audit, tasks
 from core import config as cfg
@@ -23,12 +22,15 @@ OFF = "!"
 _T = {}
 DEFAULTS = {"announce_city": "📢 Объявление для вашего города скоро появится."}
 
-class AddCode(StatesGroup):
-    value = State()
-
 def _cats_raw(u):
     raw = (u["cats_on"] or "").split(",") if u["cats_on"] else list(cfg.DEFAULT_CATS)
     return [] if raw == [OFF] else raw
+
+def _clean_addr(raw, url):
+    txt = raw.replace(url, "") if url else raw
+    lines = [l.strip() for l in txt.splitlines() if l.strip()]
+    keep = [l for l in lines if not re.search(r"пятёрочк|пятерочк|супермаркет|яндекс|рейтинг|узнать|отзыв|http", l, re.I)]
+    return ", ".join(keep[:2])
 
 async def _safe(cb, fn):
     try:
@@ -223,29 +225,14 @@ async def grant_role(cb, state: FSMContext):
     await cb.bot.send_message(uid, f"✅ Вам выдана роль: {r}. Нажмите /start.")
     await cb.answer("✅ Роль выдана", show_alert=True)
 
-@router.message(StateFilter(AddCode.value))
-async def add_by_code(m: Message, state: FSMContext):
-    data = await state.get_data(); await state.clear()
-    code = (m.text or "").strip().upper()
-    if not re.fullmatch(r"[A-Z0-9]{4}", code):
-        await m.answer("Код — 4 символа (латиница/цифры), есть на чеке и ценнике. Пришлите код:")
-        return
-    addr = data.get("addr", "")
-    city = data.get("city", "Москва")
-    s = db.get_store(code)
-    if not s:
-        db.upsert_store(code, code, city, addr or f"магазин {code}", 0, 0)
-        db.set_store_status(code, "expected", "system", m.from_user.id, "добавлен по коду")
-        s = db.get_store(code)
-    tasks.enqueue("add_store", {"store_id": code}, priority=tasks.P_ADD)
-    audit.log(m.from_user.id, "store_add_by_code", "store", code)
-    await m.answer(f"✅ Магазин {code} добавлен ({s['address']}). Проверка ответа и ценников запущена.")
-
 @router.message(StateFilter(fsm.StoreForm.link))
 async def store_link(m: Message, state: FSMContext):
     data = await state.get_data(); await state.clear()
     ctx = data.get("ctx", "search")
-    q = geo.parse_query(m.text or "")
+    raw = (m.text or "").strip()
+    um = re.search(r"https?://[^\s<>\"']+", raw)
+    url = um.group(0).rstrip(".,;)}]") if um else ""
+    q = geo.parse_query(raw)
     s = None
     if q and q[0] == "code": s = db.get_store(q[1])
     elif q and q[0] == "address": s = db.search_store(q[1])
@@ -254,37 +241,32 @@ async def store_link(m: Message, state: FSMContext):
         c = db.get_conn(); rows = c.execute("SELECT * FROM stores").fetchall(); c.close()
         best = min((dict(r) for r in rows), key=lambda r: geo.haversine(lon, lat, r["lon"], r["lat"]), default=None)
         if best and geo.haversine(lon, lat, best["lon"], best["lat"]) <= 0.5: s = best
-    if s is None and q and q[0] in ("org", "address", "coords"):
-        url = (m.text or "").strip()
-        key = str(m.from_user.id)
-        db.sset(f"resolve:{key}", "")
-        await m.answer("🔎 Ищу магазин по ссылке Яндекс.Карт (до ~5 мин)…")
-        proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "scripts.resolve_store", url, key, cwd=str(cfg.BASE_DIR))
-        res = None
-        for _ in range(150):
-            await asyncio.sleep(2)
-            raw = db.sget(f"resolve:{key}", "")
-            if raw:
-                try: res = json.loads(raw)
-                except Exception: res = None
-                break
-        try: await asyncio.wait_for(proc.wait(), timeout=5)
-        except Exception: pass
-        if res and res.get("ok"):
-            s = db.get_store(res["store_id"])
-            if ctx == "add":
-                if res.get("exact"):
-                    await m.answer(f"✅ Найден ТОЧНЫЙ магазин из ссылки:\n{s['address']}\nПроверка ответа и ценников запущена.")
-                else:
-                    await m.answer(f"🔗 Ссылка указывает на: {res.get('link_address','')}\n🏪 В каталоге 5ка эту точку обслуживает: {s['address']}\nДобавлен магазин каталога (реальный, мониторится).")
-                tasks.enqueue("add_store", {"store_id": s["store_id"]}, priority=tasks.P_ADD)
-                audit.log(m.from_user.id, "store_add_queued", "store", s["store_id"])
-                return
-        else:
-            addr = re.sub(r"https?://\S+", "", url).strip()
-            await state.set_state(AddCode.value)
-            await state.update_data(addr=addr, city="Москва")
-            await m.answer("По ссылке автоматически определить не удалось.\n🔢 Пришлите КОД магазина (4 символа, есть на чеке/ценнике) — добавлю по коду:")
+    if s is None:
+        addr = _clean_addr(raw, url)
+        coords = geo.geocode("Москва, " + addr) if addr else None
+        if coords is None and url:
+            coords = geo.parse_coords(geo.fetch_html(url))
+        real = geo.geo_http(coords[0], coords[1], db.sget("spuid", "")) if coords else []
+        if real:
+            sd = real[0]
+            sid = str(sd.get("sap_code") or sd.get("id") or sd.get("store_id") or "")
+            a = str(sd.get("shop_address") or sd.get("address") or addr)
+            slon = float(sd.get("lon") or sd.get("longitude") or coords[0])
+            slat = float(sd.get("lat") or sd.get("latitude") or coords[1])
+            cty = str(sd.get("store_city") or sd.get("city") or "Москва")
+            if sid:
+                db.upsert_store(sid, sid, cty, a, slon, slat)
+                db.set_store_status(sid, "expected", "system", m.from_user.id, "добавлен по ссылке")
+                s = db.get_store(sid)
+        if s is None and addr:
+            # гарантированное мгновенное добавление (placeholder), активация днём
+            sid = "L" + hashlib.md5(addr.encode()).hexdigest()[:6].upper()
+            if not db.get_store(sid):
+                db.upsert_store(sid, sid, "Москва", addr, coords[0] if coords else 0, coords[1] if coords else 0)
+                db.set_store_status(sid, "expected", "system", m.from_user.id, "добавлен по ссылке (ожидает активации)")
+            db.sset(f"discover:{sid}", addr)
+            s = db.get_store(sid)
+            await m.answer(f"✅ Магазин добавлен:\n{s['address']}\nСтатус: ожидает проверки. Каталог подтянется на ближайшей дневной волне.")
             return
     if s is None:
         await m.answer("Магазин не найден, пожалуйста попробуйте отправить еще раз.", reply_markup=kb.back("stores:net"))
@@ -295,7 +277,8 @@ async def store_link(m: Message, state: FSMContext):
         return
     if ctx == "add":
         if s["status"] == "deleted": db.set_store_status(s["store_id"], "expected", role, uid, "повторное добавление")
-        tasks.enqueue("add_store", {"store_id": s["store_id"]}, priority=tasks.P_ADD)
+        if not s["store_id"].startswith("L"):
+            tasks.enqueue("add_store", {"store_id": s["store_id"]}, priority=tasks.P_ADD)
         audit.log(uid, "store_add_queued", "store", s["store_id"])
         await m.answer(f"Найден магазин:\n{s['address']}\n✅ Проверка ответа и ценников запущена.")
         return
