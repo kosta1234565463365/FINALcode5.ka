@@ -1,4 +1,4 @@
-# collector/runner.py v4.0 CANON — волны/пинги/антифейк без изменений; discovery_pending активирует магазины по ссылке днём
+# collector/runner.py v4.1 CANON — принудительная сессия перед волной + ретрай при пустом каталоге
 import time, logging, sys, json, gc, re, subprocess
 from datetime import datetime
 from pathlib import Path
@@ -40,7 +40,8 @@ def _has_spuid(bm):
     except Exception:
         return False
 
-def _refresh_session(bm, tries=2):
+def _refresh_session(bm, tries=3):
+    """Восстановление сессии с увеличенным таймаутом (60с)."""
     for t in range(tries):
         try:
             bm.ensure_ready()
@@ -49,13 +50,19 @@ def _refresh_session(bm, tries=2):
         if _has_spuid(bm):
             _save_spuid(bm); return True
         try:
-            bm.page.goto(HOST, timeout=30000, wait_until="domcontentloaded")
+            bm.page.goto(HOST, timeout=60000, wait_until="domcontentloaded")  # УВЕЛИЧЕН с 30000 до 60000
         except Exception as e:
             logger.warning(f"[Runner] session goto: {e}")
-        for _ in range(15):
+        for _ in range(30):  # ждём до 60с
             time.sleep(2)
             if _has_spuid(bm):
-                _save_spuid(bm); return True
+                _save_spuid(bm)
+                logger.info(f"[Runner] session: _SPUID получен (попытка {t})")
+                return True
+        logger.warning(f"[Runner] session: _SPUID нет, перезапуск браузера (попытка {t})")
+        try: bm.stop()
+        except Exception: pass
+        time.sleep(5)
     return _has_spuid(bm)
 
 def full_stores():
@@ -69,7 +76,7 @@ def full_stores():
         rows = db.stores_by_status("active") + db.stores_by_status("expected")
     return [(r["store_id"], r["address"]) for r in rows]
 
-def full_pass(f):
+def full_pass(f, bm):
     stores = full_stores()
     if not stores:
         logger.warning("[Runner] нет магазинов"); return 0
@@ -78,6 +85,13 @@ def full_pass(f):
         try:
             n, ok = f.scan_store(sid); total += n
             logger.info(f"[Runner] {sid}: {n} (ok={ok})")
+            # РЕТЕЙ: если пусто и нет сессии — восстанавливаем и повторяем
+            if not n and not _has_spuid(bm):
+                logger.warning(f"[Runner] {sid}: пусто, восстанавливаю сессию...")
+                if _refresh_session(bm, tries=2):
+                    n2, ok2 = f.scan_store(sid)
+                    logger.info(f"[Runner] {sid}: ретрай {n2} (ok={ok2})")
+                    total += n2
         except Exception as e:
             logger.error(f"[Runner] {sid}: {e}")
     return total
@@ -124,13 +138,12 @@ def _geo_stores(f, bm, lon, lat):
     return []
 
 def discover_pending(f, bm):
-    """Дневная активация магазинов, добавленных по ссылке (placeholder expected -> реальный sap_code)."""
     c = db.get_conn()
-    rows = c.execute("SELECT key, value FROM settings WHERE key LIKE 'discover:%'").fetchall()
+    rows = c.execute("SELECT k, v FROM settings WHERE k LIKE 'discover:%'").fetchall()
     c.close()
     for r in rows:
-        sid = r["key"].split(":", 1)[1]
-        addr = r["value"] or ""
+        sid = r["k"].split(":", 1)[1]
+        addr = r["v"] or ""
         coords = geo.geocode("Москва, " + addr)
         if not coords:
             continue
@@ -149,7 +162,7 @@ def discover_pending(f, bm):
         db.set_store_status(real, "expected", "system", None, "активирован по ссылке")
         c = db.get_conn()
         c.execute("DELETE FROM stores WHERE store_id=?", (sid,))
-        c.execute("DELETE FROM settings WHERE key=?", (r["key"],))
+        c.execute("DELETE FROM settings WHERE k=?", (r["k"],))
         c.commit(); c.close()
         db.add_alert(f"🏪 Магазин по ссылке активирован: {real} ({a})", "info", real)
         logger.info(f"[Runner] discover {sid} -> {real}")
@@ -191,7 +204,7 @@ def run_tasks(f, bm):
             okp = f.ping_store(p.get("store_id", ""))
             db.sset(f"ping:{p.get('store_id')}", "1" if okp else "0")
         elif t["task_type"] == "wave_now":
-            full_pass(f); notify.build_notifications()
+            full_pass(f, bm); notify.build_notifications()
         elif t["task_type"] == "ram_clean":
             before = _ram_mb(); bm.stop(); gc.collect(); bm.ensure_ready(); after = _ram_mb()
             db.sset("ram_clean_result", str(max(0, after - before)))
@@ -229,14 +242,14 @@ def cleanup_job():
 def main():
     db.init_schema()
     scheduler.ensure_today_schedule()
-    logger.info("=== 5ka-collector v4.0 запущен ===")
+    logger.info("=== 5ka-collector v4.1 запущен ===")
     subprocess.run(["pkill", "-f", "camoufox"], capture_output=True)
     subprocess.run(["pkill", "-f", "firefox"], capture_output=True)
     time.sleep(2)
     bm = BrowserManager(); f = Fetcher(bm)
     if not scheduler.is_sleep_window():
         try:
-            _refresh_session(bm, tries=2); logger.info("[Runner] браузер прогрет при старте")
+            _refresh_session(bm, tries=3); logger.info("[Runner] браузер прогрет при старте")
         except Exception as e:
             logger.error(f"[Runner] стартовый прогрев: {e}")
     else:
@@ -288,8 +301,12 @@ def main():
             n = wave["wave_number"]
             logger.info(f"[Runner] === ВОЛНА {n} в {wave['actual_time']} ===")
             try:
-                bm.ensure_ready(); _save_spuid(bm)
-                total = point_pass(f) if n == 2 else full_pass(f)
+                # ПРОВЕРКА СЕССИИ ПЕРЕД ВОЛНОЙ
+                if not _has_spuid(bm):
+                    logger.warning(f"[Runner] волна {n}: нет сессии, восстанавливаю...")
+                    _refresh_session(bm, tries=2)
+                bm.ensure_ready()
+                total = point_pass(f) if n == 2 else full_pass(f, bm)
                 if n != 2:
                     empty_streak = empty_streak + 1 if not total else 0
                     if empty_streak >= WATCHDOG_EMPTY:
