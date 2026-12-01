@@ -1,5 +1,5 @@
-# collector/runner.py v3.8 CANON — резолв ссылки через сохранённый _SPUID (HTTP), браузер только для обновления cookie
-import time, logging, sys, json, gc, re, subprocess, urllib.request
+# collector/runner.py v4.0 CANON — волны/пинги/антифейк без изменений; discovery_pending активирует магазины по ссылке днём
+import time, logging, sys, json, gc, re, subprocess
 from datetime import datetime
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -58,33 +58,6 @@ def _refresh_session(bm, tries=2):
                 _save_spuid(bm); return True
     return _has_spuid(bm)
 
-def _geo_http(lon, lat):
-    """Гео-запрос обычным HTTP с сохранённым cookie _SPUID — без живого браузера."""
-    sp = db.sget("spuid", "")
-    if not sp:
-        return []
-    urls = [geo.GEO_URL.format(lon=lon, lat=lat),
-            "https://5d.5ka.ru/api/orders/v1/orders/stores/?longitude=%s&latitude=%s" % (lon, lat)]
-    for u in urls:
-        try:
-            req = urllib.request.Request(u, headers={**geo.UA, "Cookie": f"_SPUID={sp}", "Accept": "application/json"})
-            with urllib.request.urlopen(req, timeout=20) as r:
-                data = json.loads(r.read().decode("utf-8", "ignore"))
-            st = _as_store_list(data)
-            logger.info(f"[Runner] geo_http: stores={len(st)}")
-            if st:
-                return st
-        except Exception as e:
-            logger.warning(f"[Runner] geo_http: {e}")
-    return []
-
-def _norm_addr(s):
-    s = (s or "").lower()
-    s = re.sub(r"г\s*москва|москва|россия", "", s)
-    s = re.sub(r"ул\.?|улица|д\.?|дом|к\.?|корпус|стр\.?|строение", "", s)
-    s = re.sub(r"[^a-zа-я0-9]", "", s)
-    return s
-
 def full_stores():
     c = db.get_conn()
     rows = c.execute("""SELECT DISTINCT s.store_id, s.address FROM stores s
@@ -124,20 +97,8 @@ def point_pass(f):
         except Exception as e:
             logger.error(f"[Runner] {sid}: {e}")
 
-def _clean_addr(raw, url):
-    txt = raw.replace(url, "") if url else raw
-    lines = [l.strip() for l in txt.splitlines() if l.strip()]
-    keep = [l for l in lines if not re.search(r"пятёрочк|пятерочк|супермаркет|яндекс|рейтинг|узнать|отзыв|http", l, re.I)]
-    return ", ".join(keep[:2])
-
 def _as_store_list(data):
-    if isinstance(data, dict):
-        if data.get("sap_code") or data.get("shop_address") or data.get("id"):
-            return [data]
-        data = (data.get("stores") or data.get("items") or data.get("data") or data.get("results") or [])
-    if isinstance(data, list):
-        return [x for x in data if isinstance(x, dict)]
-    return []
+    return geo.as_store_list(data)
 
 def _geo_stores(f, bm, lon, lat):
     variants = [geo.GEO_URL.format(lon=lon, lat=lat),
@@ -162,47 +123,36 @@ def _geo_stores(f, bm, lon, lat):
         time.sleep(2)
     return []
 
-def resolve_store(f, bm, p):
-    raw = p.get("url", "") or ""
-    m = re.search(r"https?://[^\s<>\"']+", raw)
-    url = m.group(0).rstrip(".,;)}]") if m else ""
-    key = p.get("key", "")
-    out = {"ok": False}
-    link_addr = _clean_addr(raw, url)
-    city = p.get("city") or "Москва"
-    query = (city + ", " + link_addr) if link_addr and city not in link_addr else link_addr
-    coords = geo.geocode(query)
-    logger.info(f"[Runner] resolve {key}: link_addr={link_addr!r} nominatim={coords}")
-    if coords is None and url:
-        coords = geo.parse_coords(geo.fetch_html(url))
-        logger.info(f"[Runner] resolve {key}: yandex-http={coords}")
-    try:
-        if coords:
-            lon, lat = coords
-            data = _geo_http(lon, lat)              # быстрый путь: HTTP + сохранённый cookie
-            if not data:
-                data = _geo_stores(f, bm, lon, lat)  # запасной: живой браузер
-            logger.info(f"[Runner] resolve {key}: geo_stores={len(data)}")
-            if data:
-                s = data[0]
-                sid = str(s.get("sap_code") or s.get("id") or s.get("store_id") or "")
-                a = str(s.get("shop_address") or s.get("address") or s.get("name") or link_addr or "")
-                slon = float(s.get("lon") or s.get("longitude") or lon)
-                slat = float(s.get("lat") or s.get("latitude") or lat)
-                cty = str(s.get("store_city") or s.get("city") or city)
-                exact = bool(link_addr) and (_norm_addr(link_addr) == _norm_addr(a)
-                                            or _norm_addr(link_addr) in _norm_addr(a)
-                                            or _norm_addr(a) in _norm_addr(link_addr))
-                if sid:
-                    db.upsert_store(sid, str(s.get("sap_code") or sid), cty, a, slon, slat)
-                    db.set_store_status(sid, "expected", "system", None, "добавлен по ссылке Яндекс.Карт")
-                    out = {"ok": True, "store_id": sid, "address": a, "city": cty,
-                           "exact": exact, "link_address": link_addr}
-    except Exception as e:
-        logger.error(f"[Runner] resolve {key}: {e}")
-        out = {"ok": False, "error": str(e)[:120]}
-    db.sset(f"resolve:{key}", json.dumps(out, ensure_ascii=False))
-    logger.info(f"[Runner] resolve {key}: ok={out.get('ok')} exact={out.get('exact')}")
+def discover_pending(f, bm):
+    """Дневная активация магазинов, добавленных по ссылке (placeholder expected -> реальный sap_code)."""
+    c = db.get_conn()
+    rows = c.execute("SELECT key, value FROM settings WHERE key LIKE 'discover:%'").fetchall()
+    c.close()
+    for r in rows:
+        sid = r["key"].split(":", 1)[1]
+        addr = r["value"] or ""
+        coords = geo.geocode("Москва, " + addr)
+        if not coords:
+            continue
+        data = geo.geo_http(coords[0], coords[1], db.sget("spuid", "")) or _geo_stores(f, bm, coords[0], coords[1])
+        if not data:
+            continue
+        s = data[0]
+        real = str(s.get("sap_code") or s.get("id") or s.get("store_id") or "")
+        if not real:
+            continue
+        a = str(s.get("shop_address") or s.get("address") or addr)
+        slon = float(s.get("lon") or s.get("longitude") or coords[0])
+        slat = float(s.get("lat") or s.get("latitude") or coords[1])
+        cty = str(s.get("store_city") or s.get("city") or "Москва")
+        db.upsert_store(real, real, cty, a, slon, slat)
+        db.set_store_status(real, "expected", "system", None, "активирован по ссылке")
+        c = db.get_conn()
+        c.execute("DELETE FROM stores WHERE store_id=?", (sid,))
+        c.execute("DELETE FROM settings WHERE key=?", (r["key"],))
+        c.commit(); c.close()
+        db.add_alert(f"🏪 Магазин по ссылке активирован: {real} ({a})", "info", real)
+        logger.info(f"[Runner] discover {sid} -> {real}")
 
 def status_maintenance(f):
     now = db.now_ts()
@@ -240,8 +190,6 @@ def run_tasks(f, bm):
         elif t["task_type"] == "ping":
             okp = f.ping_store(p.get("store_id", ""))
             db.sset(f"ping:{p.get('store_id')}", "1" if okp else "0")
-        elif t["task_type"] == "resolve_store":
-            resolve_store(f, bm, p)
         elif t["task_type"] == "wave_now":
             full_pass(f); notify.build_notifications()
         elif t["task_type"] == "ram_clean":
@@ -281,7 +229,7 @@ def cleanup_job():
 def main():
     db.init_schema()
     scheduler.ensure_today_schedule()
-    logger.info("=== 5ka-collector v3.8 запущен ===")
+    logger.info("=== 5ka-collector v4.0 запущен ===")
     subprocess.run(["pkill", "-f", "camoufox"], capture_output=True)
     subprocess.run(["pkill", "-f", "firefox"], capture_output=True)
     time.sleep(2)
@@ -293,7 +241,7 @@ def main():
             logger.error(f"[Runner] стартовый прогрев: {e}")
     else:
         logger.info("[Runner] ночь: браузер не стартуем (экономия RAM)")
-    last_cleanup = last_backup = last_maint = last_keepalive = ""
+    last_cleanup = last_backup = last_maint = last_keepalive = last_discover = ""
     empty_streak = 0
     try:
         while True:
@@ -309,11 +257,16 @@ def main():
                 try: status_maintenance(f)
                 except Exception as e: logger.error(f"[Runner] maint: {e}")
                 last_maint = hm
-            if not scheduler.is_sleep_window() and now.minute % 10 == 0 and last_keepalive != hm:
-                last_keepalive = hm
-                if bm._is_alive:
-                    if not _has_spuid(bm): _refresh_session(bm, tries=1)
-                    else: _save_spuid(bm)
+            if not scheduler.is_sleep_window():
+                if now.minute % 10 == 0 and last_keepalive != hm:
+                    last_keepalive = hm
+                    if bm._is_alive:
+                        if not _has_spuid(bm): _refresh_session(bm, tries=1)
+                        else: _save_spuid(bm)
+                if now.minute % 10 == 5 and last_discover != hm:
+                    last_discover = hm
+                    try: discover_pending(f, bm)
+                    except Exception as e: logger.error(f"[Runner] discover: {e}")
             run_tasks(f, bm)
             if db.kill_switch():
                 time.sleep(5); continue
