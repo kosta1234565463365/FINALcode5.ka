@@ -1,5 +1,5 @@
-# collector/runner.py v3.5 CANON — резолв ссылки с ГАРАНТИЕЙ сессии _SPUID перед гео-запросом
-import time, logging, sys, json, gc, re
+# collector/runner.py v3.6 CANON — keepalive сессии, мягкое обновление _SPUID, быстрый резолв, гигиена браузеров
+import time, logging, sys, json, gc, re, subprocess
 from datetime import datetime
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -31,9 +31,9 @@ def _has_spuid(bm):
     except Exception:
         return False
 
-def _ensure_session(bm):
-    """Гарантия cookie _SPUID: перезагрузка главной + ожидание, до 3 циклов."""
-    for cycle in range(3):
+def _refresh_session(bm, tries=2):
+    """Мягкое обновление _SPUID: reload/ожидание, БЕЗ destructive-перезапусков."""
+    for t in range(tries):
         try:
             bm.ensure_ready()
         except Exception as e:
@@ -41,18 +41,14 @@ def _ensure_session(bm):
         if _has_spuid(bm):
             return True
         try:
-            bm.page.goto(HOST, timeout=45000, wait_until="domcontentloaded")
+            bm.page.goto(HOST, timeout=30000, wait_until="domcontentloaded")
         except Exception as e:
             logger.warning(f"[Runner] session goto: {e}")
-        for _ in range(20):
+        for _ in range(15):
             time.sleep(2)
             if _has_spuid(bm):
-                logger.info(f"[Runner] session: _SPUID получен (цикл {cycle})")
                 return True
-        logger.warning(f"[Runner] session: _SPUID нет, перезапуск браузера (цикл {cycle})")
-        try: bm.stop()
-        except Exception: pass
-    return False
+    return _has_spuid(bm)
 
 def _norm_addr(s):
     s = (s or "").lower()
@@ -120,13 +116,12 @@ def _geo_stores(f, bm, lon, lat):
         geo.GEO_URL.format(lon=lon, lat=lat),
         "https://5d.5ka.ru/api/orders/v1/orders/stores/?longitude=%s&latitude=%s" % (lon, lat),
     ]
-    for attempt in range(3):
-        if not _ensure_session(bm):
-            logger.warning(f"[Runner] geo: сессия не установлена (попытка {attempt})")
+    for attempt in range(2):
+        if not _has_spuid(bm):
+            _refresh_session(bm, tries=1)
         for u in variants:
             r = f._api(u)
             if not r:
-                logger.warning(f"[Runner] geo: нет ответа (попытка {attempt})")
                 continue
             logger.info(f"[Runner] geo status={r.get('s')} body={str(r.get('t'))[:200]}")
             if r.get("s") != 200:
@@ -138,9 +133,7 @@ def _geo_stores(f, bm, lon, lat):
             stores = _as_store_list(data)
             if stores:
                 return stores
-        try: bm.stop()
-        except Exception: pass
-        time.sleep(3)
+        time.sleep(2)
     return []
 
 def resolve_store(f, bm, p):
@@ -160,6 +153,8 @@ def resolve_store(f, bm, p):
     try:
         if coords:
             lon, lat = coords
+            if not _has_spuid(bm):
+                _refresh_session(bm, tries=1)
             data = _geo_stores(f, bm, lon, lat)
             logger.info(f"[Runner] resolve {key}: geo_stores={len(data)}")
             if data:
@@ -172,7 +167,6 @@ def resolve_store(f, bm, p):
                 exact = bool(link_addr) and (_norm_addr(link_addr) == _norm_addr(a)
                                             or _norm_addr(link_addr) in _norm_addr(a)
                                             or _norm_addr(a) in _norm_addr(link_addr))
-                logger.info(f"[Runner] resolve {key}: exact={exact}")
                 if sid:
                     db.upsert_store(sid, str(s.get("sap_code") or sid), cty, a, slon, slat)
                     db.set_store_status(sid, "expected", "system", None, "добавлен по ссылке Яндекс.Карт")
@@ -261,13 +255,17 @@ def cleanup_job():
 def main():
     db.init_schema()
     scheduler.ensure_today_schedule()
-    logger.info("=== 5ka-collector v3.5 запущен ===")
+    logger.info("=== 5ka-collector v3.6 запущен ===")
+    # гигиена: убрать висячие браузеры от прошлых рестартов, чтобы не забивать RAM
+    subprocess.run(["pkill", "-f", "camoufox"], capture_output=True)
+    subprocess.run(["pkill", "-f", "firefox"], capture_output=True)
+    time.sleep(2)
     bm = BrowserManager(); f = Fetcher(bm)
     try:
-        _ensure_session(bm); logger.info("[Runner] браузер прогрет при старте")
+        _refresh_session(bm, tries=2); logger.info("[Runner] браузер прогрет при старте")
     except Exception as e:
         logger.error(f"[Runner] стартовый прогрев: {e}")
-    last_cleanup = last_backup = last_maint = ""
+    last_cleanup = last_backup = last_maint = last_keepalive = ""
     empty_streak = 0
     try:
         while True:
@@ -283,6 +281,11 @@ def main():
                 try: status_maintenance(f)
                 except Exception as e: logger.error(f"[Runner] maint: {e}")
                 last_maint = hm
+            # keepalive: раз в 10 мин мягко держим сессию живой (без перезапусков)
+            if now.minute % 10 == 0 and last_keepalive != hm:
+                last_keepalive = hm
+                if bm._is_alive and not _has_spuid(bm):
+                    _refresh_session(bm, tries=1)
             run_tasks(f, bm)
             if db.kill_switch():
                 time.sleep(5); continue
