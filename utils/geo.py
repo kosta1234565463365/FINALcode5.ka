@@ -1,4 +1,4 @@
-# utils/geo.py v1.2 CANON — ссылки, коды, округа, гео-эндпоинт, координаты из HTML, геокодирование адреса (Nominatim)
+# utils/geo.py v1.3 CANON — ссылки/коды/округа, геокод, координаты из HTML, гео-запрос по cookie (HTTP)
 import re, math, json, urllib.request, urllib.parse
 from urllib.parse import unquote
 
@@ -27,7 +27,8 @@ def maps_url(address, lon, lat):
     return f"https://yandex.ru/maps/?ll={lon}%2C{lat}&z=17&text={quote(address)}"
 
 def parse_coords(html):
-    if not html: return None
+    if not html:
+        return None
     for pat in (
         r'"coordinates"\s*:\s*\[\s*([-\d.]+)\s*,\s*([-\d.]+)\s*\]',
         r'"lon"\s*:\s*([-\d.]+)\s*,\s*"lat"\s*:\s*([-\d.]+)',
@@ -38,7 +39,6 @@ def parse_coords(html):
         m = re.search(pat, html)
         if m:
             a, b = float(m.group(1)), float(m.group(2))
-            # порядок lon,lat для coordinates/lon/ll; lat,lon для latitude-first
             if pat.startswith(r'"latitude"'):
                 return b, a
             return a, b
@@ -53,8 +53,8 @@ def fetch_html(url):
         return None
 
 def geocode(address):
-    """Адрес → (lon, lat) через публичный Nominatim (OpenStreetMap)."""
-    if not address: return None
+    if not address:
+        return None
     q = urllib.parse.urlencode({"q": address, "format": "jsonv2", "limit": 1})
     try:
         req = urllib.request.Request("https://nominatim.openstreetmap.org/search?" + q, headers=UA)
@@ -66,15 +66,48 @@ def geocode(address):
         return None
     return None
 
+def as_store_list(data):
+    if isinstance(data, dict):
+        if data.get("sap_code") or data.get("shop_address") or data.get("id"):
+            return [data]
+        data = (data.get("stores") or data.get("items") or data.get("data") or data.get("results") or [])
+    if isinstance(data, list):
+        return [x for x in data if isinstance(x, dict)]
+    return []
+
+def geo_http(lon, lat, spuid):
+    """Гео-запрос обычным HTTP с сохранённым cookie _SPUID. Без браузера."""
+    if not spuid:
+        return []
+    urls = [GEO_URL.format(lon=lon, lat=lat),
+            "https://5d.5ka.ru/api/orders/v1/orders/stores/?longitude=%s&latitude=%s" % (lon, lat)]
+    for u in urls:
+        try:
+            req = urllib.request.Request(u, headers={**UA, "Cookie": "_SPUID=%s" % spuid, "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = json.loads(r.read().decode("utf-8", "ignore"))
+            st = as_store_list(data)
+            if st:
+                return st
+        except Exception:
+            continue
+    return []
+
 def parse_query(text):
     t = unquote((text or "").strip())
-    if not t: return None
+    if not t:
+        return None
     m = re.search(r"\[([A-Z0-9]{4})\]", t) or (re.fullmatch(r"[A-Z0-9]{4}", t) and re.match(r"([A-Z0-9]{4})", t))
-    if m: return ("code", m.group(1))
+    if m:
+        return ("code", m.group(1))
     m = re.search(r"(?:ll|point|whatshere\[point\])=([-\d.]+)[,%C]([-\d.]+)", t)
-    if m: return ("coords", (float(m.group(1)), float(m.group(2))))
+    if m:
+        return ("coords", (float(m.group(1)), float(m.group(2))))
     m = re.search(r"/org/[^/]+/(\d+)", t)
-    if m: return ("org", m.group(1))
-    if "yandex" in t and "maps" in t: return ("address", t)
-    if len(t) <= 120: return ("address", t)
+    if m:
+        return ("org", m.group(1))
+    if "yandex" in t and "maps" in t:
+        return ("address", t)
+    if len(t) <= 120:
+        return ("address", t)
     return None
