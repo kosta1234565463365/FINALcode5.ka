@@ -1,4 +1,4 @@
-# collector/runner.py v3.3 CANON — резолв ссылки со сверкой адреса (точный магазин), браузер тёплый с загрузки
+# collector/runner.py v3.5 CANON — резолв ссылки с ГАРАНТИЕЙ сессии _SPUID перед гео-запросом
 import time, logging, sys, json, gc, re
 from datetime import datetime
 from pathlib import Path
@@ -15,6 +15,7 @@ from utils import geo
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(levelname)s: %(message)s")
 logger = logging.getLogger("runner")
+HOST = "https://5ka.ru/"
 
 def _now(): return datetime.now(MSK)
 
@@ -23,6 +24,35 @@ def _ram_mb():
         for line in f:
             if line.startswith("MemAvailable:"): return int(line.split()[1]) // 1024
     return 0
+
+def _has_spuid(bm):
+    try:
+        return any(c.get("name") == "_SPUID" for c in bm.page.context.cookies())
+    except Exception:
+        return False
+
+def _ensure_session(bm):
+    """Гарантия cookie _SPUID: перезагрузка главной + ожидание, до 3 циклов."""
+    for cycle in range(3):
+        try:
+            bm.ensure_ready()
+        except Exception as e:
+            logger.warning(f"[Runner] session ensure_ready: {e}")
+        if _has_spuid(bm):
+            return True
+        try:
+            bm.page.goto(HOST, timeout=45000, wait_until="domcontentloaded")
+        except Exception as e:
+            logger.warning(f"[Runner] session goto: {e}")
+        for _ in range(20):
+            time.sleep(2)
+            if _has_spuid(bm):
+                logger.info(f"[Runner] session: _SPUID получен (цикл {cycle})")
+                return True
+        logger.warning(f"[Runner] session: _SPUID нет, перезапуск браузера (цикл {cycle})")
+        try: bm.stop()
+        except Exception: pass
+    return False
 
 def _norm_addr(s):
     s = (s or "").lower()
@@ -85,25 +115,32 @@ def _as_store_list(data):
         return [x for x in data if isinstance(x, dict)]
     return []
 
-def _geo_stores(f, lon, lat):
+def _geo_stores(f, bm, lon, lat):
     variants = [
         geo.GEO_URL.format(lon=lon, lat=lat),
         "https://5d.5ka.ru/api/orders/v1/orders/stores/?longitude=%s&latitude=%s" % (lon, lat),
     ]
-    for u in variants:
-        r = f._api(u)
-        if not r:
-            logger.warning("[Runner] geo: нет ответа"); continue
-        logger.info(f"[Runner] geo status={r.get('s')} body={str(r.get('t'))[:200]}")
-        if r.get("s") != 200:
-            continue
-        try:
-            data = json.loads(r.get("t") or "[]")
-        except Exception:
-            continue
-        stores = _as_store_list(data)
-        if stores:
-            return stores
+    for attempt in range(3):
+        if not _ensure_session(bm):
+            logger.warning(f"[Runner] geo: сессия не установлена (попытка {attempt})")
+        for u in variants:
+            r = f._api(u)
+            if not r:
+                logger.warning(f"[Runner] geo: нет ответа (попытка {attempt})")
+                continue
+            logger.info(f"[Runner] geo status={r.get('s')} body={str(r.get('t'))[:200]}")
+            if r.get("s") != 200:
+                continue
+            try:
+                data = json.loads(r.get("t") or "[]")
+            except Exception:
+                continue
+            stores = _as_store_list(data)
+            if stores:
+                return stores
+        try: bm.stop()
+        except Exception: pass
+        time.sleep(3)
     return []
 
 def resolve_store(f, bm, p):
@@ -123,8 +160,7 @@ def resolve_store(f, bm, p):
     try:
         if coords:
             lon, lat = coords
-            bm.ensure_ready()
-            data = _geo_stores(f, lon, lat)
+            data = _geo_stores(f, bm, lon, lat)
             logger.info(f"[Runner] resolve {key}: geo_stores={len(data)}")
             if data:
                 s = data[0]
@@ -136,7 +172,7 @@ def resolve_store(f, bm, p):
                 exact = bool(link_addr) and (_norm_addr(link_addr) == _norm_addr(a)
                                             or _norm_addr(link_addr) in _norm_addr(a)
                                             or _norm_addr(a) in _norm_addr(link_addr))
-                logger.info(f"[Runner] resolve {key}: exact={exact} link={_norm_addr(link_addr)} got={_norm_addr(a)}")
+                logger.info(f"[Runner] resolve {key}: exact={exact}")
                 if sid:
                     db.upsert_store(sid, str(s.get("sap_code") or sid), cty, a, slon, slat)
                     db.set_store_status(sid, "expected", "system", None, "добавлен по ссылке Яндекс.Карт")
@@ -225,10 +261,10 @@ def cleanup_job():
 def main():
     db.init_schema()
     scheduler.ensure_today_schedule()
-    logger.info("=== 5ka-collector v3.3 запущен ===")
+    logger.info("=== 5ka-collector v3.5 запущен ===")
     bm = BrowserManager(); f = Fetcher(bm)
     try:
-        bm.ensure_ready(); logger.info("[Runner] браузер прогрет при старте")
+        _ensure_session(bm); logger.info("[Runner] браузер прогрет при старте")
     except Exception as e:
         logger.error(f"[Runner] стартовый прогрев: {e}")
     last_cleanup = last_backup = last_maint = ""
