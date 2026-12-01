@@ -1,4 +1,4 @@
-# collector/runner.py v4.1 CANON — принудительная сессия перед волной + ретрай при пустом каталоге
+# collector/runner.py v4.2 CANON — исправлена обработка ответа гео (dict/str)
 import time, logging, sys, json, gc, re, subprocess
 from datetime import datetime
 from pathlib import Path
@@ -41,7 +41,6 @@ def _has_spuid(bm):
         return False
 
 def _refresh_session(bm, tries=3):
-    """Восстановление сессии с увеличенным таймаутом (60с)."""
     for t in range(tries):
         try:
             bm.ensure_ready()
@@ -50,10 +49,10 @@ def _refresh_session(bm, tries=3):
         if _has_spuid(bm):
             _save_spuid(bm); return True
         try:
-            bm.page.goto(HOST, timeout=60000, wait_until="domcontentloaded")  # УВЕЛИЧЕН с 30000 до 60000
+            bm.page.goto(HOST, timeout=60000, wait_until="domcontentloaded")
         except Exception as e:
             logger.warning(f"[Runner] session goto: {e}")
-        for _ in range(30):  # ждём до 60с
+        for _ in range(30):
             time.sleep(2)
             if _has_spuid(bm):
                 _save_spuid(bm)
@@ -85,7 +84,6 @@ def full_pass(f, bm):
         try:
             n, ok = f.scan_store(sid); total += n
             logger.info(f"[Runner] {sid}: {n} (ok={ok})")
-            # РЕТЕЙ: если пусто и нет сессии — восстанавливаем и повторяем
             if not n and not _has_spuid(bm):
                 logger.warning(f"[Runner] {sid}: пусто, восстанавливаю сессию...")
                 if _refresh_session(bm, tries=2):
@@ -117,20 +115,26 @@ def _as_store_list(data):
 def _geo_stores(f, bm, lon, lat):
     variants = [geo.GEO_URL.format(lon=lon, lat=lat),
                 "https://5d.5ka.ru/api/orders/v1/orders/stores/?longitude=%s&latitude=%s" % (lon, lat)]
-    for attempt in range(2):
+    for attempt in range(3):
         if not _has_spuid(bm):
             _refresh_session(bm, tries=1)
         for u in variants:
             r = f._api(u)
             if not r:
+                logger.warning(f"[Runner] geo: нет ответа (попытка {attempt})")
                 continue
             logger.info(f"[Runner] geo status={r.get('s')} body={str(r.get('t'))[:200]}")
             if r.get("s") != 200:
-                continue
+                break
             try:
-                data = json.loads(r.get("t") or "[]")
-            except Exception:
-                continue
+                t = r.get("t")
+                if isinstance(t, str):
+                    data = json.loads(t or "[]")
+                else:
+                    data = t or []
+            except Exception as e:
+                logger.warning(f"[Runner] geo parse error: {e}")
+                break
             stores = _as_store_list(data)
             if stores:
                 _save_spuid(bm); return stores
@@ -242,7 +246,7 @@ def cleanup_job():
 def main():
     db.init_schema()
     scheduler.ensure_today_schedule()
-    logger.info("=== 5ka-collector v4.1 запущен ===")
+    logger.info("=== 5ka-collector v4.2 запущен ===")
     subprocess.run(["pkill", "-f", "camoufox"], capture_output=True)
     subprocess.run(["pkill", "-f", "firefox"], capture_output=True)
     time.sleep(2)
@@ -301,7 +305,6 @@ def main():
             n = wave["wave_number"]
             logger.info(f"[Runner] === ВОЛНА {n} в {wave['actual_time']} ===")
             try:
-                # ПРОВЕРКА СЕССИИ ПЕРЕД ВОЛНОЙ
                 if not _has_spuid(bm):
                     logger.warning(f"[Runner] волна {n}: нет сессии, восстанавливаю...")
                     _refresh_session(bm, tries=2)
