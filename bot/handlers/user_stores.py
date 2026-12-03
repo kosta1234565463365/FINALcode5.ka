@@ -1,9 +1,13 @@
-# bot/handlers/user_stores.py v1.1 — исправлен импорт StateFilter
+# bot/handlers/user_stores.py v2.0 — гео-кнопка, поиск по базе без блокировок, ссылка/адрес/код
 import re
+import time
+import asyncio
 import hashlib
 from datetime import datetime
+from urllib.parse import unquote
 from aiogram import Router, F
-from aiogram.types import Message, CallbackQuery
+from aiogram.types import (Message, CallbackQuery, ReplyKeyboardMarkup,
+                           KeyboardButton, ReplyKeyboardRemove)
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.filters import StateFilter
@@ -15,6 +19,14 @@ from utils import geo
 
 router = Router()
 PAGE = 8
+_CACHE = {"ts": 0.0, "rows": []}
+GEO_KB = ReplyKeyboardMarkup(
+    keyboard=[[KeyboardButton(text="📍 Отправить мою геопозицию", request_location=True)],
+              [KeyboardButton(text="❌ Отменить")]],
+    resize_keyboard=True, one_time_keyboard=True)
+STOP_WORDS = {"москва", "улица", "дом", "корпус", "строение", "пятёрочка", "пятерочка",
+              "яндекс", "карты", "магазин", "супермаркет", "россия", "город", "проспект",
+              "шоссе", "переулок", "бульвар", "набережная", "площадь"}
 
 
 class US(StatesGroup):
@@ -22,8 +34,8 @@ class US(StatesGroup):
     query = State()
 
 
+# ---------- данные ----------
 def _heal(uid):
-    """Если временная точка заменена парсером — перепривязываем подписку."""
     c = db.get_conn()
     orphan = c.execute("""SELECT us.store_id FROM user_stores us
                           LEFT JOIN stores s ON s.store_id=us.store_id
@@ -45,7 +57,6 @@ def _heal(uid):
 
 
 def _ids(uid):
-    _heal(uid)
     return db.get_user_stores(uid)
 
 
@@ -62,7 +73,7 @@ def _limit(uid):
 
 def _free(uid):
     u = db.get_user(uid)
-    return not u or not (u["last_stores_change"] or 0) or not db.get_user_stores(uid)
+    return not u or not (u["last_stores_change"] or 0) or not _ids(uid)
 
 
 def _city(uid):
@@ -78,10 +89,19 @@ def _lock(uid):
 
 
 def _all():
+    now = time.monotonic()
+    if _CACHE["rows"] and now - _CACHE["ts"] < 60:
+        return _CACHE["rows"]
     c = db.get_conn()
     rs = c.execute("SELECT store_id,address,city,lon,lat,status FROM stores WHERE status IN ('active','expected')").fetchall()
     c.close()
-    return [dict(r) for r in rs]
+    _CACHE["rows"] = [dict(r) for r in rs]
+    _CACHE["ts"] = now
+    return _CACHE["rows"]
+
+
+def _drop_cache():
+    _CACHE["ts"] = 0.0
 
 
 def _dist(km):
@@ -89,7 +109,7 @@ def _dist(km):
 
 
 def _near(lon, lat, limit=10):
-    rows = _all()
+    rows = [dict(r) for r in _all()]
     for r in rows:
         r["km"] = geo.haversine(lon, lat, r["lon"], r["lat"])
     rows.sort(key=lambda r: r["km"])
@@ -122,10 +142,85 @@ def _tools():
     return kb._kb([("📍 Рядом со мной", "user:stgeo"), ("🔗 По ссылке или адресу", "user:stlink"), ("🔙 К моим магазинам", "user:stores")])
 
 
+# ---------- разбор ссылки/адреса ----------
+def _url_of(raw):
+    um = re.search(r"https?://[^\s]+", raw)
+    return um.group(0).rstrip(".,;)}]") if um else ""
+
+
+def _coords_in_text(raw):
+    t = unquote(raw)
+    for pat in (r"ll=(-?\d+\.\d+)[,\s]+(-?\d+\.\d+)",
+                r"whatshere\[point\]=(-?\d+\.\d+)[,\s]+(-?\d+\.\d+)",
+                r"point=(-?\d+\.\d+)[,\s]+(-?\d+\.\d+)"):
+        mm = re.search(pat, t)
+        if mm:
+            return float(mm.group(1)), float(mm.group(2))
+    return None
+
+
+def _addr_words(raw):
+    txt = raw.replace(_url_of(raw), " ")
+    words = [w.lower() for w in re.findall(r"[А-Яа-яЁё]{4,}", txt)]
+    keep = [w for w in words if w not in STOP_WORDS]
+    return keep[:2]
+
+
+def _match_local(raw):
+    """Поиск ТОЛЬКО по своей базе: код магазина, координаты из ссылки, слова адреса. Без интернета."""
+    out = []
+    mm = re.search(r"\b([A-Z0-9]{4})\b", raw)
+    if mm:
+        s = db.get_store(mm.group(1))
+        if s:
+            out.append(dict(s))
+    coords = _coords_in_text(raw)
+    if coords:
+        near = _near(coords[0], coords[1], 8)
+        if near and near[0]["km"] <= 1.0:
+            out += near
+    words = _addr_words(raw)
+    if words:
+        for r in _all():
+            a = (r["address"] or "").lower()
+            if all(w in a for w in words):
+                out.append(dict(r))
+    seen, res = set(), []
+    for r in out:
+        if r["store_id"] not in seen:
+            seen.add(r["store_id"])
+            res.append(r)
+    return res
+
+
+async def _coords_online(raw, city):
+    """Сеть — в отдельном потоке, чтобы кнопки бота не подвисали."""
+    url = _url_of(raw)
+    addr = raw.replace(url, "").strip() if url else raw
+    if url:
+        try:
+            html = await asyncio.to_thread(geo.fetch_html, url)
+            c = geo.parse_coords(html) if html else None
+            if c:
+                return c, addr
+        except Exception:
+            pass
+    if addr:
+        try:
+            c = await asyncio.to_thread(geo.geocode, city + ", " + addr)
+            if c:
+                return c, addr
+        except Exception:
+            pass
+    return None, addr
+
+
+# ---------- меню магазинов ----------
 @router.callback_query(F.data == "user:stores")
 async def my_stores(cb: CallbackQuery, state: FSMContext):
     await state.clear()
     uid = cb.from_user.id
+    _heal(uid)
     ids = _ids(uid)
     rows = db.store_addresses(ids)
     txt = "🏪 ТВОИ МАГАЗИНЫ (" + str(len(ids)) + "/" + str(_limit(uid)) + ")\n"
@@ -171,25 +266,32 @@ async def st_pg(cb: CallbackQuery):
     await cb.answer()
 
 
+# ---------- 📍 рядом со мной ----------
 @router.callback_query(F.data == "user:stgeo")
 async def st_geo(cb: CallbackQuery, state: FSMContext):
     await state.set_state(US.geo)
-    await cb.message.edit_text("📍 Пришли свою геолокацию: скрепка → Геопозиция (можно «Моя геопозиция»).\nПокажу 10 ближайших магазинов с расстоянием.")
     await cb.answer()
+    await cb.message.answer("📍 Нажми кнопку внизу «📍 Отправить мою геопозицию» — покажу список ближайших магазинов.",
+                            reply_markup=GEO_KB)
 
 
-async def _show_near(m: Message, lon, lat):
-    rows = _near(lon, lat, 10)
-    if not rows:
-        await m.answer("В базе пока нет магазинов. Пришли 🔗 ссылку на магазин или адрес — добавлю точку.", reply_markup=_tools())
-        return
-    await m.answer("📍 Ближайшие магазины (нажми, чтобы добавить):", reply_markup=_pick(rows))
+@router.message(StateFilter(US.geo), F.text == "❌ Отменить")
+async def geo_cancel(m: Message, state: FSMContext):
+    await state.clear()
+    await m.answer("Отменено.", reply_markup=ReplyKeyboardRemove())
+    await m.answer("🏪 Раздел магазинов:", reply_markup=_tools())
 
 
 @router.message(StateFilter(US.geo), F.location)
 async def geo_in_state(m: Message, state: FSMContext):
     await state.clear()
+    await m.answer("✅ Геопозиция получена, ищу ближайшие…", reply_markup=ReplyKeyboardRemove())
     await _show_near(m, m.location.longitude, m.location.latitude)
+
+
+@router.message(StateFilter(US.geo))
+async def geo_hint(m: Message):
+    await m.answer("Нажми кнопку «📍 Отправить мою геопозицию» внизу экрана или «❌ Отменить».", reply_markup=GEO_KB)
 
 
 @router.message(F.location)
@@ -199,10 +301,21 @@ async def geo_any(m: Message, state: FSMContext):
     await _show_near(m, m.location.longitude, m.location.latitude)
 
 
+async def _show_near(m: Message, lon, lat):
+    rows = _near(lon, lat, 10)
+    if not rows:
+        await m.answer("В базе пока нет магазинов. Пришли 🔗 ссылку на магазин или адрес — добавлю точку.", reply_markup=_tools())
+        return
+    txt = "📍 БЛИЖАЙШИЕ МАГАЗИНЫ (нажми, чтобы добавить):\n" + "\n".join(
+        f"{i}. {r['address']} — {_dist(r['km'])}" for i, r in enumerate(rows, 1))
+    await m.answer(txt, reply_markup=_pick(rows))
+
+
+# ---------- 🔗 ссылка / адрес / код ----------
 @router.callback_query(F.data == "user:stlink")
 async def st_link(cb: CallbackQuery, state: FSMContext):
     await state.set_state(US.query)
-    await cb.message.edit_text("🔗 Пришли одно из:\n• ссылку на магазин в Яндекс.Картах\n• адрес (например: Москва, ул. Снежная, 16)\n• код магазина (например: 5156)")
+    await cb.message.edit_text("🔗 Пришли одно из:\n• ссылку на магазин в Яндекс.Картах\n• адрес (например: ул. Снежная, 16)\n• код магазина (например: 5156)")
     await cb.answer()
 
 
@@ -211,41 +324,19 @@ async def query_in(m: Message, state: FSMContext):
     await state.clear()
     uid = m.from_user.id
     raw = (m.text or "").strip()
-    um = re.search(r"https?://[^\s]+", raw)
-    url = um.group(0).rstrip(".,;)}]") if um else ""
-    addr = raw.replace(url, "").strip() if url else raw
-    q = geo.parse_query(raw)
+    wait = await m.answer("🔎 Ищу магазин в базе…")
 
-    if q and q[0] == "code":
-        s = db.get_store(q[1])
-        if s:
-            await m.answer("Нашёл магазин по коду:", reply_markup=_pick([dict(s)]))
-            return
+    rows = _match_local(raw)
+    if rows:
+        await wait.edit_text("✅ Нашёл в базе:", reply_markup=_pick(rows[:8]))
+        return
 
-    if addr:
-        cand = [r for r in _all() if addr.lower() in r["address"].lower()]
-        if cand:
-            await m.answer("Нашёл в базе:", reply_markup=_pick(cand[:8]))
-            return
-
-    coords = None
-    if q and q[0] == "coords":
-        coords = q[1]
-    if not coords and url:
-        try:
-            coords = geo.parse_coords(geo.fetch_html(url))
-        except Exception:
-            coords = None
-    if not coords and addr:
-        try:
-            coords = geo.geocode(_city(uid) + ", " + addr)
-        except Exception:
-            coords = None
-
+    await wait.edit_text("🌐 В базе не нашёл, уточняю адрес (до 20 сек)…")
+    coords, addr = await _coords_online(raw, _city(uid))
     if coords:
-        rows = _near(coords[0], coords[1], 8)
-        if rows and rows[0]["km"] <= 2:
-            await m.answer("Ближайшие к этому адресу:", reply_markup=_pick(rows))
+        near = _near(coords[0], coords[1], 8)
+        if near and near[0]["km"] <= 2:
+            await wait.edit_text("Ближайшие к этому адресу:", reply_markup=_pick(near))
             return
         title = addr or "Магазин по ссылке"
         sid = "L" + hashlib.md5(title.encode()).hexdigest()[:6].upper()
@@ -253,14 +344,17 @@ async def query_in(m: Message, state: FSMContext):
             db.upsert_store(sid, sid, _city(uid), title, coords[0], coords[1])
             db.sset("discover:" + sid, title)
             db.sset("ustore_addr:" + sid, title)
+            _drop_cache()
         db.set_user_store(uid, sid)
-        await m.answer("✅ Магазин добавлен как 🟡 ожидающий:\n" + title +
-                       "\nТочный код магазина подтянется на ближайшей дневной волне.", reply_markup=kb.back("user:stores"))
+        await wait.edit_text("✅ Магазин добавлен как 🟡 ожидающий:\n" + title +
+                             "\nТочный код подтянется на ближайшей дневной волне.", reply_markup=kb.back("user:stores"))
         return
 
-    await m.answer("Не смог определить адрес. Пришли ссылку из Яндекс.Карт или адрес с улицей и домом.", reply_markup=_tools())
+    await wait.edit_text("❌ Не нашёл этот магазин. Пришли ссылку с точкой на карте (в Яндекс.Картах: Поделиться → ссылка) или адрес с улицей и домом.",
+                         reply_markup=_tools())
 
 
+# ---------- добавление / удаление ----------
 @router.callback_query(F.data.startswith("user:stadd:"))
 async def st_added(cb: CallbackQuery, state: FSMContext):
     uid = cb.from_user.id
