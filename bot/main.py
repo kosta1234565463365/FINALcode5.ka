@@ -1,4 +1,4 @@
-# bot/main.py v4.3 CANON — порядок роутеров исправлен (user последним), dbpool + uifix, фоновые циклы
+# bot/main.py v4.4 CANON — + роутер магазинов пользователя (гео, ссылка, страницы)
 import os
 import asyncio
 import logging
@@ -13,6 +13,7 @@ from core import db, dbpool
 from core import config as cfg
 from bot import keyboards as kb, uifix
 from bot.sender import sender_loop
+from bot.handlers import user_stores
 from bot.handlers import (fixes, start, user, owner, stores, filters, access, team, testing, tester,
                           operator, accountant, stats, tariffs, texts, channel,
                           mass_discount, mass_call, programming, sim_handlers)
@@ -55,9 +56,9 @@ async def _digest_loop(bot):
                 fails = c.execute("SELECT COUNT(*) c FROM audit_log WHERE action LIKE 'code_fail%' AND ts>=?", (since,)).fetchone()["c"]
                 c.close()
                 await bot.send_message(cfg.owner_id(),
-                    "🔐 Дайджест безопасности за 24ч:\n"
-                    f"• действий админов: {adm}\n• возвратов: {refs}\n"
-                    f"• компенсаций +3 дня: {comps}\n• ошибок кодов: {fails}")
+                                       "🔐 Дайджест безопасности за 24ч:\n"
+                                       f"• действий админов: {adm}\n• возвратов: {refs}\n"
+                                       f"• компенсаций +3 дня: {comps}\n• ошибок кодов: {fails}")
         except Exception:
             pass
         await asyncio.sleep(300)
@@ -68,32 +69,38 @@ async def _jobs_loop(bot):
     while True:
         try:
             now = datetime.now(cfg.MSK)
-            day = now.strftime("%Y-%m-%d"); hm = now.strftime("%H:%M")
+            day = now.strftime("%Y-%m-%d")
+            hm = now.strftime("%H:%M")
+
             if hm >= "03:10" and last_ref != day:
                 last_ref = day
                 c = db.get_conn()
                 due = c.execute("""SELECT r.* FROM referrals r JOIN users u ON u.user_id=r.referred_id
-                    WHERE r.bonus_granted_at IS NULL AND r.bonus_revoked_at IS NULL
-                    AND u.active_until>? AND r.created_at<=?""",
+                                   WHERE r.bonus_granted_at IS NULL AND r.bonus_revoked_at IS NULL
+                                   AND u.active_until>? AND r.created_at<=?""",
                                 (db.now_ts(), db.now_ts() - cfg.REF_ACTIVE_DAYS * 86400)).fetchall()
                 for r in due:
                     c.execute("UPDATE referrals SET bonus_granted_at=? WHERE id=?", (db.now_ts(), r["id"]))
                     c.execute("UPDATE users SET balance=balance+? WHERE user_id=?", (cfg.REF_BONUS_RUB, r["referrer_id"]))
                     c.execute("INSERT INTO balance_ledger (user_id,amount,op_type,ref_id,description,ts) VALUES(?,?,?,?,?,?)",
                               (r["referrer_id"], cfg.REF_BONUS_RUB, "ref_bonus", r["id"], "бонус за друга", db.now_ts()))
-                c.commit(); c.close()
+                c.commit()
+                c.close()
                 for r in due:
                     await bot.send_message(r["referrer_id"],
-                        f"🎉 Ваш друг оформил подписку! Вам начислено +{cfg.REF_BONUS_RUB} ₽ на баланс.")
+                                           f"🎉 Ваш друг оформил подписку! Вам начислено +{cfg.REF_BONUS_RUB} ₽ на баланс.")
+
             if hm >= "03:20" and last_sla != day:
                 last_sla = day
                 c = db.get_conn()
                 exp = c.execute("SELECT * FROM tester_assignments WHERE status='open' AND sla_deadline<?", (db.now_ts(),)).fetchall()
                 for a in exp:
                     c.execute("UPDATE tester_assignments SET assigned_to=0 WHERE id=?", (a["id"],))
-                c.commit(); c.close()
+                c.commit()
+                c.close()
                 if exp:
                     db.add_alert(f"⏰ SLA 24ч: {len(exp)} заданий возвращены в очередь", "warn")
+
             if hm >= "03:30" and last_notsd != day:
                 last_notsd = day
                 c = db.get_conn()
@@ -102,6 +109,7 @@ async def _jobs_loop(bot):
                 c.close()
                 if tot and no / tot > cfg.NO_TSD_ALERT:
                     db.add_alert(f"🧪 «Нет ТСД» в {no / tot:.0%} отчётов за сутки (>30%)", "warn")
+
             if hm >= "21:35" and last_sup != day:
                 last_sup = day
                 c = db.get_conn()
@@ -121,20 +129,19 @@ async def main() -> None:
     if not token:
         raise SystemExit("❌ BOT_TOKEN не задан")
     logging.basicConfig(level=logging.INFO)
-    dbpool.install()          # быстрые соединения SQLite
+    dbpool.install()
     db.init_schema()
     bot = Bot(token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
-    uifix.install(bot, dp)    # авто-Назад + безопасные edit'ы
-
-    dp.include_router(uifix.router)    # отмена ввода — раньше всех
-    dp.include_router(fixes.router)    # патч-раутер
+    uifix.install(bot, dp)
+    dp.include_router(uifix.router)          # отмена ввода — раньше всех
+    dp.include_router(fixes.router)          # патч-раутер
+    dp.include_router(user_stores.router)    # магазины: гео, ссылка, страницы
     for mod in (start, owner, stores, filters, access, team, testing, tester, operator,
                 accountant, stats, tariffs, texts, channel, mass_discount, mass_call,
                 programming, sim_handlers, user):   # user ПОСЛЕДНИМ: его catch-all не глотает ввод
         dp.include_router(mod.router)
     dp.include_router(fixes.router_tail)
-
     await bot.delete_webhook(drop_pending_updates=True)
     asyncio.create_task(sender_loop(bot))
     asyncio.create_task(channel.post_loop(bot))
@@ -142,7 +149,7 @@ async def main() -> None:
     asyncio.create_task(_critical_loop(bot))
     asyncio.create_task(_digest_loop(bot))
     asyncio.create_task(_jobs_loop(bot))
-    logging.info("🤖 Бот v4.3 запущен, polling...")
+    logging.info("🤖 Бот v4.4 запущен, polling...")
     await dp.start_polling(bot)
 
 
