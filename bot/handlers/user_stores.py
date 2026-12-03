@@ -1,11 +1,12 @@
-# bot/handlers/user_stores.py v1.0 — магазины пользователя: геолокация, ссылка/адрес, страницы, лимит тарифа
+# bot/handlers/user_stores.py v1.1 — исправлен импорт StateFilter
 import re
 import hashlib
 from datetime import datetime
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
-from aiogram.fsm.state import State, StatesGroup, StateFilter
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.filters import StateFilter
 from core import db
 from core import config as cfg
 from bot import keyboards as kb
@@ -21,7 +22,30 @@ class US(StatesGroup):
     query = State()
 
 
+def _heal(uid):
+    """Если временная точка заменена парсером — перепривязываем подписку."""
+    c = db.get_conn()
+    orphan = c.execute("""SELECT us.store_id FROM user_stores us
+                          LEFT JOIN stores s ON s.store_id=us.store_id
+                          WHERE us.user_id=? AND s.store_id IS NULL""", (uid,)).fetchall()
+    c.close()
+    for r in orphan:
+        sid = r["store_id"]
+        addr = db.sget("ustore_addr:" + sid, "")
+        real = None
+        if addr:
+            c = db.get_conn()
+            q = c.execute("SELECT store_id FROM stores WHERE address=? AND store_id NOT LIKE 'L%' LIMIT 1", (addr,)).fetchone()
+            c.close()
+            if q:
+                real = q["store_id"]
+        if real:
+            db.set_user_store(uid, real)
+        db.del_user_store(uid, sid)
+
+
 def _ids(uid):
+    _heal(uid)
     return db.get_user_stores(uid)
 
 
@@ -38,7 +62,7 @@ def _limit(uid):
 
 def _free(uid):
     u = db.get_user(uid)
-    return not u or not (u["last_stores_change"] or 0) or not _ids(uid)
+    return not u or not (u["last_stores_change"] or 0) or not db.get_user_stores(uid)
 
 
 def _city(uid):
@@ -75,8 +99,8 @@ def _near(lon, lat, limit=10):
 def _page(city, page):
     c = db.get_conn()
     total = c.execute("SELECT COUNT(*) c FROM stores WHERE city=? AND status IN ('active','expected')", (city,)).fetchone()["c"]
-    rs = c.execute("SELECT store_id,address FROM stores WHERE city=? AND status IN ('active','expected') ORDER BY address LIMIT ? OFFSET ?",
-                   (city, PAGE, page * PAGE)).fetchall()
+    rs = c.execute("""SELECT store_id,address FROM stores WHERE city=? AND status IN ('active','expected')
+                      ORDER BY address LIMIT ? OFFSET ?""", (city, PAGE, page * PAGE)).fetchall()
     c.close()
     return [dict(r) for r in rs], max(1, (total + PAGE - 1) // PAGE)
 
@@ -154,6 +178,14 @@ async def st_geo(cb: CallbackQuery, state: FSMContext):
     await cb.answer()
 
 
+async def _show_near(m: Message, lon, lat):
+    rows = _near(lon, lat, 10)
+    if not rows:
+        await m.answer("В базе пока нет магазинов. Пришли 🔗 ссылку на магазин или адрес — добавлю точку.", reply_markup=_tools())
+        return
+    await m.answer("📍 Ближайшие магазины (нажми, чтобы добавить):", reply_markup=_pick(rows))
+
+
 @router.message(StateFilter(US.geo), F.location)
 async def geo_in_state(m: Message, state: FSMContext):
     await state.clear()
@@ -165,14 +197,6 @@ async def geo_any(m: Message, state: FSMContext):
     if await state.get_state():
         return
     await _show_near(m, m.location.longitude, m.location.latitude)
-
-
-async def _show_near(m: Message, lon, lat):
-    rows = _near(lon, lat, 10)
-    if not rows:
-        await m.answer("В базе пока нет магазинов. Пришли 🔗 ссылку на магазин или адрес — добавлю точку.", reply_markup=_tools())
-        return
-    await m.answer("📍 Ближайшие магазины (нажми, чтобы добавить):", reply_markup=_pick(rows))
 
 
 @router.callback_query(F.data == "user:stlink")
@@ -223,12 +247,14 @@ async def query_in(m: Message, state: FSMContext):
         if rows and rows[0]["km"] <= 2:
             await m.answer("Ближайшие к этому адресу:", reply_markup=_pick(rows))
             return
-        sid = "L" + hashlib.md5((addr or url).encode()).hexdigest()[:6].upper()
+        title = addr or "Магазин по ссылке"
+        sid = "L" + hashlib.md5(title.encode()).hexdigest()[:6].upper()
         if not db.get_store(sid):
-            db.upsert_store(sid, sid, _city(uid), addr or "Магазин по ссылке", coords[0], coords[1])
-            db.sset("discover:" + sid, addr or url)
+            db.upsert_store(sid, sid, _city(uid), title, coords[0], coords[1])
+            db.sset("discover:" + sid, title)
+            db.sset("ustore_addr:" + sid, title)
         db.set_user_store(uid, sid)
-        await m.answer("✅ Магазин добавлен как 🟡 ожидающий:\n" + (addr or url) +
+        await m.answer("✅ Магазин добавлен как 🟡 ожидающий:\n" + title +
                        "\nТочный код магазина подтянется на ближайшей дневной волне.", reply_markup=kb.back("user:stores"))
         return
 
