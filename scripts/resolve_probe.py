@@ -1,4 +1,4 @@
-# scripts/resolve_probe.py v9.1 — до 3 перезапусков браузера для дозревания + хук заголовков сайта
+# scripts/resolve_probe.py v9.1 — 3 попытки дозревания + хук заголовков сайта до загрузки
 import sys
 import json
 import time
@@ -80,7 +80,7 @@ def _get_session(bm):
         p = bm.page
         time.sleep(20)
         if _mature(p):
-            print(f"✅ каталог 200 (попытка {attempt})", flush=True)
+            print(f"✅ каталог 200 (попытка {attempt}/3)", flush=True)
             return p
         print(f"♻️ Не дозрело — перезапуск браузера (попытка {attempt}/3)", flush=True)
         try:
