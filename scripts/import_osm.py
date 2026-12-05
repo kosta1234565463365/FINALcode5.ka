@@ -1,4 +1,4 @@
-# scripts/import_osm.py v1.1 — исправлен синтаксис Overpass QL (одни скобки bbox)
+# scripts/import_osm.py v2.0 — расширенный bbox + больше вариантов тегов
 import sys
 import json
 import urllib.request
@@ -11,27 +11,37 @@ from core import db
 from utils import geo
 
 OVERPASS = "https://overpass-api.de/api/interpreter"
-BBOX = (54.40, 35.90, 56.90, 39.80)          # юг, запад, север, восток: Москва + область
-MOW_BBOX = (55.14, 36.80, 56.02, 37.96)      # границы города Москва
 
+# Расширенный bbox: Москва + Московская область (полное покрытие)
+BBOX = (54.10, 35.00, 57.20, 40.50)
+
+# Границы города Москва для определения city
+MOW_BBOX = (55.14, 36.80, 56.02, 37.96)
+
+# Больше вариантов тегов (включая разные написания)
 QUERY = f"""
-[out:json][timeout:240];
+[out:json][timeout:300];
 (
   nwr["name"="Пятёрочка"]({BBOX[0]},{BBOX[1]},{BBOX[2]},{BBOX[3]});
+  nwr["name"="Пятерочка"]({BBOX[0]},{BBOX[1]},{BBOX[2]},{BBOX[3]});
+  nwr["name"="Pyaterochka"]({BBOX[0]},{BBOX[1]},{BBOX[2]},{BBOX[3]});
   nwr["brand"="Пятёрочка"]({BBOX[0]},{BBOX[1]},{BBOX[2]},{BBOX[3]});
+  nwr["brand"="Пятерочка"]({BBOX[0]},{BBOX[1]},{BBOX[2]},{BBOX[3]});
+  nwr["brand"="Pyaterochka"]({BBOX[0]},{BBOX[1]},{BBOX[2]},{BBOX[3]});
   nwr["brand:en"="Pyaterochka"]({BBOX[0]},{BBOX[1]},{BBOX[2]},{BBOX[3]});
+  nwr["operator"="X5 Retail Group"]({BBOX[0]},{BBOX[1]},{BBOX[2]},{BBOX[3]});
 );
 out center tags;
 """
 
 
 def _fetch():
-    print("Запрос к Overpass:", QUERY.strip(), flush=True)
+    print("Запрос к Overpass (расширенный bbox)...", flush=True)
     req = urllib.request.Request(
         OVERPASS,
         data=urllib.parse.urlencode({"data": QUERY}).encode(),
         headers={"User-Agent": "5ka-discount-bot/1.0 (personal project; contact owner)"})
-    with urllib.request.urlopen(req, timeout=300) as r:
+    with urllib.request.urlopen(req, timeout=600) as r:
         return json.loads(r.read().decode("utf-8", "ignore"))
 
 
@@ -63,7 +73,7 @@ def _city(tags, lon, lat):
 
 def main():
     db.init_schema()
-    print("=== ИМПОРТ OSM: запрос к Overpass (до 4 минут) ===", flush=True)
+    print("=== ИМПОРТ OSM v2.0: расширенный bbox ===", flush=True)
     try:
         data = _fetch()
     except Exception as e:
@@ -102,10 +112,12 @@ def main():
     db.sset("osm_import_ts", str(db.now_ts()))
     c = db.get_conn()
     st = {r["status"]: r["c"] for r in c.execute("SELECT status, COUNT(*) c FROM stores GROUP BY status").fetchall()}
+    cities = {r["city"]: r["c"] for r in c.execute("SELECT city, COUNT(*) c FROM stores GROUP BY city ORDER BY c DESC LIMIT 15").fetchall()}
     total = c.execute("SELECT COUNT(*) c FROM stores").fetchone()["c"]
     c.close()
     print(f"✅ ГОТОВО: добавлено {added} | пропущено дублей рядом (<120 м): {skipped_near}", flush=True)
     print(f"📊 Магазинов в базе: {total} | по статусам: {st}", flush=True)
+    print(f"📊 Топ-15 городов: {cities}", flush=True)
 
 
 if __name__ == "__main__":
