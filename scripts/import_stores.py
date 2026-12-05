@@ -1,4 +1,5 @@
-# scripts/import_stores.py v3.1 — без предварительных проб: тихий старт + ретраи как в рабочем scan_store
+# scripts/import_stores.py v3.2 — правильная стратегия ожидания сессии:
+# 1) куки SP → 2) пауза 90 сек → 3) проверка каталога с ретраями
 import sys
 import json
 import time
@@ -17,8 +18,17 @@ LON_MIN, LON_MAX, LON_STEP = 35.90, 39.80, 0.07
 LAT_MIN, LAT_MAX, LAT_STEP = 54.40, 56.90, 0.045
 PAUSE = (1.5, 2.5)
 RESTART_EVERY = 400
-QUIET_START = 20
-ABORT_EMPTY = 12
+
+# Параметры ожидания сессии
+SP_COOKIE_WAIT = 60       # сек на появление куки ServicePipe
+SETTLE_WAIT = 90          # сек фиксированной паузы после куки
+CATALOG_RETRIES = 5       # попыток проверки каталога
+CATALOG_RETRY_PAUSE = 10  # сек между попытками
+
+CAT_PROBE = "https://5d.5ka.ru/api/catalog/v2/stores/5156/categories?mode=store&include_restrict=true"
+
+JS = ('async (u) => { try { const r = await fetch(u, {credentials: "include"}); '
+      'return {s: r.status, t: await r.text()}; } catch(e) { return {s: 0, t: String(e)}; } }')
 
 
 def _variants(lon, lat):
@@ -78,11 +88,60 @@ def _save(rows):
     return added
 
 
+def _wait_session(bm: BrowserManager, f: Fetcher) -> bool:
+    """
+    Стратегия:
+    1. Ждём куки ServicePipe (spid, spjs) — до 60 сек
+    2. Фиксированная пауза 90 сек — даём сайту сделать внутренние auth/session запросы
+    3. Проверяем каталог с ретраями (5 попыток по 10 сек)
+    """
+    p = bm.page
+    
+    # 1. Ждём куки
+    print("⏳ Жду куки ServicePipe...", flush=True)
+    deadline = time.time() + SP_COOKIE_WAIT
+    got_cookies = False
+    while time.time() < deadline:
+        try:
+            names = {c.get("name") for c in p.context.cookies()}
+            if "spid" in names and "spjs" in names:
+                got_cookies = True
+                print(f"✅ Куки ServicePipe получены", flush=True)
+                break
+        except Exception:
+            pass
+        time.sleep(2)
+    
+    if not got_cookies:
+        print("⚠️ Куки ServicePipe не получены, но продолжаем...", flush=True)
+    
+    # 2. Фиксированная пауза
+    print(f"⏳ Пауза {SETTLE_WAIT} сек (сайт делает внутренние запросы)...", flush=True)
+    time.sleep(SETTLE_WAIT)
+    
+    # 3. Проверка каталога с ретраями
+    print("⏳ Проверяю готовность API (каталог)...", flush=True)
+    for attempt in range(1, CATALOG_RETRIES + 1):
+        try:
+            r = p.evaluate(JS, CAT_PROBE)
+            if r and r.get("s") == 200:
+                print(f"✅ Каталог ответил 200 (попытка {attempt}/{CATALOG_RETRIES})", flush=True)
+                return True
+            print(f"❌ Каталог: status={r.get('s') if r else 'None'} (попытка {attempt}/{CATALOG_RETRIES})", flush=True)
+        except Exception as e:
+            print(f"❌ Каталог: ошибка {str(e)[:50]} (попытка {attempt}/{CATALOG_RETRIES})", flush=True)
+        
+        if attempt < CATALOG_RETRIES:
+            time.sleep(CATALOG_RETRY_PAUSE)
+    
+    return False
+
+
 def main():
     db.init_schema()
     pts = _grid()
     start = int(db.sget("import_idx", "0") or 0)
-    print("=== ИМПОРТ: Москва + Московская область (v3.1) ===", flush=True)
+    print("=== ИМПОРТ: Москва + Московская область (v3.2) ===", flush=True)
     print(f"Точек сетки: {len(pts)} | старт с {start} | в базе сейчас: {_total()}", flush=True)
 
     bm = BrowserManager()
@@ -90,14 +149,16 @@ def main():
     new, seen, fail = 0, set(), 0
     try:
         bm.start()
-        print(f"⏳ Тишина {QUIET_START} сек перед первым запросом…", flush=True)
-        time.sleep(QUIET_START)
+        if not _wait_session(bm, f):
+            print("❌ Сессия не дозрела — останавливаюсь", flush=True)
+            return
+        
         t0 = time.time()
         for i in range(start, len(pts)):
             lon, lat = pts[i]
             rows = []
             for u in _variants(lon, lat):
-                r = f._api(u, retries=2)
+                r = f._api(u)
                 if not r:
                     continue
                 try:
@@ -124,9 +185,11 @@ def main():
             if (i + 1) % RESTART_EVERY == 0:
                 print("♻️ Плановый перезапуск браузера (RAM)", flush=True)
                 bm.restart()
-                time.sleep(QUIET_START)
-            if fail >= ABORT_EMPTY and not seen:
-                print("❌ Первые 12 точек пустые даже с ретраями — останавливаюсь.", flush=True)
+                if not _wait_session(bm, f):
+                    print("❌ После рестарта сессия не дозрела — останавливаюсь", flush=True)
+                    return
+            if i - start >= 14 and not seen and fail >= 15:
+                print("❌ Первые 15 точек пустые — останавливаюсь", flush=True)
                 return
             time.sleep(random.uniform(*PAUSE))
         db.sset("import_idx", "0")
