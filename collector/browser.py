@@ -1,4 +1,4 @@
-# collector/browser.py v3.0 — ждём ФАКТИЧЕСКОЙ готовности API (проба 200), а не фиксированные секунды
+# collector/browser.py v4.0 — проба готовности по КАТАЛОГУ (доказанно рабочий запрос)
 import gc
 import time
 import logging
@@ -15,15 +15,30 @@ from core.config import (
 logger = logging.getLogger(__name__)
 MSK = timezone(timedelta(hours=3))
 SITE_URL = "https://" + "5ka.ru/"
-PROBE_URL = "https://5d." + "5ka.ru/api/orders/v3/orders/?in_action=true"
+API_HOST = "https://5d." + "5ka.ru"
 SP_COOKIES = ("spid", "spjs")
 COOKIE_WAIT = 60
-API_WAIT = 90
+API_WAIT = 60
 PROBE_EVERY = 3
 
 _JS = ('async (u) => { try { const r = await fetch(u, {credentials: "include"}); '
        'return {s: r.status, t: (await r.text()).slice(0, 120)}; } '
        'catch(e) { return {s: 0, t: String(e)}; } }')
+
+
+def _probe_store() -> str:
+    """Берём любой рабочий магазин из базы; запасной — 5156."""
+    try:
+        from core import db
+        c = db.get_conn()
+        r = c.execute("SELECT store_id FROM stores WHERE status IN ('active','expected') "
+                      "AND store_id NOT LIKE 'L%' ORDER BY last_seen_at DESC LIMIT 1").fetchone()
+        c.close()
+        if r:
+            return r["store_id"]
+    except Exception:
+        pass
+    return "5156"
 
 
 class BrowserManager:
@@ -74,7 +89,7 @@ class BrowserManager:
             self._save_spuid()
             self._request_count = 0
             self._is_alive = True
-            logger.info(f"[Browser] Camoufox готов, API {'✅ доступен' if self.api_ready else '❌ недоступен'}")
+            logger.info(f"[Browser] Camoufox готов, каталог {'✅ отвечает' if self.api_ready else '❌ молчит'}")
         except Exception as e:
             logger.error(f"[Browser] Ошибка запуска: {e}")
             self.stop()
@@ -86,15 +101,17 @@ class BrowserManager:
         except Exception:
             return set()
 
-    def _probe(self):
+    def _probe_url(self) -> str:
+        return f"{API_HOST}/api/catalog/v2/stores/{_probe_store()}/categories?mode=store&include_restrict=true"
+
+    def _probe(self) -> int:
         try:
-            r = self._page.evaluate(_JS, PROBE_URL)
+            r = self._page.evaluate(_JS, self._probe_url())
             return int(r.get("s") or 0)
         except Exception:
             return -1
 
     def _wait_api(self) -> bool:
-        """1) ждём куки ServicePipe 2) ждём, пока реальный API-запрос вернёт 200."""
         deadline = time.time() + COOKIE_WAIT
         got = False
         while time.time() < deadline:
@@ -109,17 +126,16 @@ class BrowserManager:
         while time.time() < deadline:
             s = self._probe()
             if s == 200:
-                logger.info("[Browser] API ответил 200 — сессия дозрела")
+                logger.info("[Browser] Каталог ответил 200 — сессия рабочая")
                 return True
             if s != last:
-                logger.info(f"[Browser] жду готовности API, текущий ответ: {s}")
+                logger.info(f"[Browser] жду готовности каталога, ответ: {s}")
                 last = s
             time.sleep(PROBE_EVERY)
-        logger.warning("[Browser] API не вышел на 200 за таймаут")
+        logger.warning("[Browser] Каталог не вышел на 200 за таймаут")
         return False
 
     def ensure_api(self) -> bool:
-        """Дешёвая проверка перед волной; при необходимости дожидает сессию."""
         if not self._is_alive:
             return False
         if self._probe() == 200:
