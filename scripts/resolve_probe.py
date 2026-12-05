@@ -1,7 +1,8 @@
-# scripts/resolve_probe.py v2.0 — v3 требует device_id/токен: достаём из браузера и подставляем
+# scripts/resolve_probe.py v3.0 — авторизованные пути списка + grep JS-бандлов сайта на точный эндпоинт
 import sys
 import json
 import time
+import re
 import uuid
 from pathlib import Path
 
@@ -11,9 +12,18 @@ from core import db
 from collector.browser import BrowserManager
 
 CAT = "https://5d.5ka.ru/api/catalog/v2/stores/5156/categories?mode=store&include_restrict=true"
-V3 = "https://5d.5ka.ru/api/orders/v3/orders/stores/?lon=37.62&lat=55.75"
 JS = ('async (a) => { try { const r = await fetch(a.u, {credentials:"include", headers:a.h||{}}); '
       'return {s:r.status, t:(await r.text()).slice(0,200)}; } catch(e) { return {s:0,t:String(e)}; } }')
+JSF = 'async (u) => { try { const r = await fetch(u); return await r.text(); } catch(e) { return ""; } }'
+
+PATHS = [
+    "https://5d.5ka.ru/api/orders/v1/orders/stores/?lon=37.62&lat=55.75",
+    "https://5d.5ka.ru/api/orders/v1/orders/stores/?mode=store&lon=37.62&lat=55.75",
+    "https://5d.5ka.ru/api/orders/v2/orders/stores/?lon=37.62&lat=55.75",
+    "https://5d.5ka.ru/api/orders/v3/stores/?lon=37.62&lat=55.75",
+    "https://5d.5ka.ru/api/orders/v3/orders/stores/list/?lon=37.62&lat=55.75",
+    "https://5d.5ka.ru/api/orders/v1/stores/?lon=37.62&lat=55.75",
+]
 
 
 def show(n, r):
@@ -25,7 +35,6 @@ def show(n, r):
 def main():
     db.init_schema()
     bm = BrowserManager()
-    reqs = []
     try:
         bm.start()
         p = bm.page
@@ -43,68 +52,44 @@ def main():
 
         ls = p.evaluate("Object.fromEntries(Object.entries(localStorage))") or {}
         ck = {c["name"]: c["value"] for c in p.context.cookies()}
-        print("--- localStorage ---", flush=True)
-        for k, v in ls.items():
-            print("  ", k, "=", str(v)[:60], flush=True)
-        print("--- cookies ---", flush=True)
-        for k, v in ck.items():
-            print("  ", k, "=", str(v)[:40], flush=True)
-
-        did = tok = None
-        for k, v in list(ls.items()) + list(ck.items()):
-            kl = k.lower()
-            if "device" in kl and not did:
-                did = str(v)
-            if ("token" in kl or "auth" in kl) and not tok:
-                tok = str(v)
-        gen = str(uuid.uuid4())
-        cands = []
-        if did:
-            cands.append(("device_id из storage (query)", V3 + "&device_id=" + did, {}))
-            cands.append(("X-Device-Id из storage", V3, {"X-Device-Id": did}))
-        cands.append(("device_id query (generated)", V3 + "&device_id=" + gen, {}))
-        cands.append(("X-Device-Id (generated)", V3, {"X-Device-Id": gen}))
-        cands.append(("device_id header (generated)", V3, {"device_id": gen}))
+        tok = ls.get("server_token") or ck.get("server_token") or ""
+        store_hint = ck.get("5ka_store_id_store") or ls.get("5ka_store_id_store") or ""
+        print(f"🔑 server_token: {'есть' if tok else 'НЕТ'} | магазин сайта: {store_hint}", flush=True)
+        if store_hint:
+            db.sset("site_store_hint", store_hint)
+        H = {"X-Device-Id": str(uuid.uuid4())}
         if tok:
-            cands.append(("X-Device-Id + Bearer", V3, {"X-Device-Id": gen, "Authorization": "Bearer " + tok}))
+            H["Authorization"] = "Bearer " + tok
         found = None
-        for name, u, h in cands:
-            r = p.evaluate(JS, {"u": u, "h": h})
-            if show(name, r):
-                found = (u, h)
+        for u in PATHS:
+            r = p.evaluate(JS, {"u": u, "h": H})
+            if show(u[21:95], r):
+                found = u
                 db.sset("geo_url", u)
-                db.sset("geo_headers", json.dumps(h))
-                print("   ^^^ РАБОЧИЙ URL+ЗАГОЛОВКИ сохранены", flush=True)
+                db.sset("geo_headers", json.dumps(H))
+                print("   ^^^ РАБОЧИЙ URL СПИСКА сохранён", flush=True)
                 break
         if not found:
-            print("--- ФАЗА C: перехват ЗАПРОСОВ сайта ---", flush=True)
-            p.on("request", lambda r: reqs.append((r.url, dict(r.headers))) if "5d.5ka.ru" in r.url else None)
-            try:
-                p.get_by_text("Уточните адрес доставки", exact=False).first.click(timeout=6000)
-                time.sleep(2)
-                p.locator("input:visible").first.fill("Москва, ул Снежная, 16", timeout=8000)
-                time.sleep(3)
-                try:
-                    p.locator("[role=option], [class*=suggest] *, li").first.click(timeout=5000)
-                except Exception:
-                    p.keyboard.press("Enter")
-                time.sleep(10)
-            except Exception as e:
-                print("❌ UI:", str(e)[:90], flush=True)
-            seen = set()
-            for u, h in reqs:
-                if u in seen:
-                    continue
-                seen.add(u)
-                inter = {k: v for k, v in h.items()
-                         if k.startswith("x-") or "device" in k or "auth" in k}
-                print("REQ", u[:120], flush=True)
-                print("   hdr:", json.dumps(inter, ensure_ascii=False)[:400], flush=True)
-            if not reqs:
-                print("❌ сайт не сделал запросов к 5d", flush=True)
+            print("--- GREP JS-бандлов сайта на эндпоинт stores ---", flush=True)
+            names = p.evaluate("performance.getEntriesByType('resource').map(e=>e.name).filter(n=>n.endsWith('.js'))") or []
+            picks = [n for n in names if "/chunks/" in n and any(k in n for k in ("main", "app", "pages", "index", "webpack"))]
+            picks = (picks or names)[:10]
+            hits = set()
+            for n in picks:
+                txt = p.evaluate(JSF, n) or ""
+                for m in re.findall(r'["\'`](/api/[a-zA-Z0-9/_{}.-]*stores[a-zA-Z0-9/_{}.-]*)["\'`]', txt):
+                    hits.add(m)
+                for m in re.findall(r'["\'`](orders/v\d[a-zA-Z0-9/_{}.-]*stores[a-zA-Z0-9/_{}.-]*)["\'`]', txt):
+                    hits.add(m)
+            for h in sorted(hits):
+                print("   найден путь:", h, flush=True)
+            if hits:
+                db.sset("geo_candidates", json.dumps(sorted(hits)))
+            else:
+                print("❌ в бандлах путей stores не найдено", flush=True)
     finally:
         bm.stop()
-        print("=== probe2 завершён ===", flush=True)
+        print("=== probe3 завершён ===", flush=True)
 
 
 if __name__ == "__main__":
