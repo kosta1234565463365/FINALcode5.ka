@@ -1,4 +1,4 @@
-# scripts/resolve_sap.py v1.1 — привязка реальных sap_code к OSM-точкам
+# scripts/resolve_sap.py v1.2 — лог пустых ответов + больше времени на дозревание
 import sys
 import json
 import time
@@ -29,24 +29,16 @@ def probe(p):
 def session(bm):
     for k in range(3):
         p = bm.page
-        time.sleep(20)
-        if probe(p):
-            print(f"✅ сессия готова ({k+1}/3)", flush=True)
-            return p
-        try:
-            p.goto(CAT, wait_until="domcontentloaded", timeout=30000)
-        except Exception:
-            pass
-        time.sleep(10)
-        if probe(p):
-            return p
-        try:
-            p.goto(HOME, wait_until="domcontentloaded", timeout=30000)
-        except Exception:
-            pass
-        time.sleep(15)
-        if probe(p):
-            return p
+        for t in range(4):
+            time.sleep(20)
+            if probe(p):
+                print(f"✅ сессия готова (инстанс {k+1}/3, проба {t+1}/4)", flush=True)
+                return p
+            if t == 1:
+                try:
+                    p.goto(HOME, wait_until="domcontentloaded", timeout=30000)
+                except Exception:
+                    pass
         print(f"♻️ перезапуск браузера {k+1}/3", flush=True)
         try:
             bm.restart()
@@ -104,6 +96,10 @@ def main():
                 fail = 0
             else:
                 fail += 1
+                if fail % 10 == 0:
+                    st = (resp or {}).get("s")
+                    tx = str((resp or {}).get("t"))[:120].replace("\n", " ")
+                    print(f"⚠️ пусто подряд {fail} | status={st} | {tx}", flush=True)
             if i % 50 == 0:
                 el = time.time() - t0
                 eta = el / i * (len(rows) - i)
@@ -113,7 +109,7 @@ def main():
                 bm.restart()
                 p = session(bm)
                 if p is None:
-                    print("❌ сессия пропала — стоп (перезапуск продолжит с оставшихся)", flush=True)
+                    print("❌ сессия пропала — стоп", flush=True)
                     return
             if fail >= 40:
                 print("❌ 40 пустых подряд — стоп", flush=True)
