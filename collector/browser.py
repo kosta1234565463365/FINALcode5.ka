@@ -1,15 +1,11 @@
-# collector/browser.py v1.0
-# Управление Camoufox: запуск, перезапуск, ночной сон, защита от утечек RAM.
-# Явное ожидание _SPUID вместо хрупкого sleep(13).
-
+# collector/browser.py v2.0 — правильное ожидание сессии ServicePipe + _SPUID в БД и cookie
 import gc
 import time
 import logging
 from datetime import datetime, timezone, timedelta
-from typing import Optional, Tuple, Any
+from typing import Optional, Any
 
 from camoufox.sync_api import Camoufox
-
 from core.config import (
     BROWSER_RESTART_AFTER_REQUESTS,
     SLEEP_START,
@@ -18,8 +14,9 @@ from core.config import (
 
 logger = logging.getLogger(__name__)
 MSK = timezone(timedelta(hours=3))
-
 SITE_URL = "https://" + "5ka.ru/"
+SP_COOKIES = ("spid", "spjs")
+SETTLE_SEC = 12
 
 
 class BrowserManager:
@@ -34,7 +31,6 @@ class BrowserManager:
 
     @property
     def page(self):
-        """Текущая страница. Вызывает restart если браузер мёртв."""
         if not self._is_alive or self._page is None:
             self.start()
         return self._page
@@ -44,33 +40,28 @@ class BrowserManager:
         return self._request_count
 
     def increment_request(self) -> None:
-        """Счётчик запросов. При достижении лимита — автоматический перезапуск."""
         self._request_count += 1
         if self._request_count >= BROWSER_RESTART_AFTER_REQUESTS:
-            logger.info(
-                f"[Browser] Достигнут лимит {BROWSER_RESTART_AFTER_REQUESTS} запросов, перезапуск..."
-            )
+            logger.info(f"[Browser] Лимит {BROWSER_RESTART_AFTER_REQUESTS} запросов, перезапуск...")
             self.restart()
 
     def is_sleep_time(self) -> bool:
-        """Проверка окна сна парсера (21:30–06:00 МСК)."""
-        now = datetime.now(MSK)
-        current = now.strftime("%H:%M")
-        # Окно сна пересекает полночь: >= SLEEP_START OR < SLEEP_END
+        current = datetime.now(MSK).strftime("%H:%M")
         return current >= SLEEP_START or current < SLEEP_END
 
     def start(self) -> None:
-        """Запустить браузер и дождаться готовности антибота."""
         if self._is_alive and self._page is not None:
             return
-
         logger.info("[Browser] Запуск Camoufox...")
         try:
             self._cm = Camoufox(headless=True, i_know_what_im_doing=True)
             self._browser = self._cm.__enter__()
             self._page = self._browser.new_page()
-            self._page.goto(SITE_URL, wait_until="domcontentloaded", timeout=45000)
-            self._wait_for_antibot()
+            try:
+                self._page.goto(SITE_URL, wait_until="domcontentloaded", timeout=60000)
+            except Exception as e:
+                logger.warning(f"[Browser] goto: {str(e)[:90]}")
+            self._wait_session()
             self._request_count = 0
             self._is_alive = True
             logger.info("[Browser] Camoufox запущен и готов")
@@ -79,24 +70,54 @@ class BrowserManager:
             self.stop()
             raise
 
-    def _wait_for_antibot(self, timeout: int = 30) -> None:
-        """Явное ожидание _SPUID в localStorage вместо sleep(13).
-        Антибот ServicePipe записывает _SPUID через 6-12 сек после загрузки.
-        """
+    def _cookie_names(self):
+        try:
+            return {c.get("name") for c in self._page.context.cookies()}
+        except Exception:
+            return set()
+
+    def _wait_session(self, timeout: int = 75) -> None:
+        """1) ждём куки ServicePipe 2) даём сайту завершить свои запросы 3) берём _SPUID."""
         deadline = time.time() + timeout
+        ok = False
         while time.time() < deadline:
-            try:
-                spuid = self._page.evaluate("localStorage.getItem('_SPUID')")
-                if spuid:
-                    logger.info(f"[Browser] _SPUID получен: {spuid[:8]}...")
-                    return
-            except Exception:
-                pass  # Контекст может быть уничтожен при перезагрузке страницы
+            names = self._cookie_names()
+            if all(n in names for n in SP_COOKIES):
+                ok = True
+                break
             time.sleep(1)
-        logger.warning("[Browser] _SPUID не получен за таймаут, продолжаем на свой риск")
+        logger.info(f"[Browser] Куки ServicePipe: {'получены' if ok else 'НЕ получены'}")
+
+        time.sleep(SETTLE_SEC)
+
+        spuid = ""
+        for _ in range(20):
+            try:
+                spuid = self._page.evaluate("localStorage.getItem('_SPUID')") or ""
+            except Exception:
+                spuid = ""
+            if spuid:
+                break
+            time.sleep(1)
+
+        if spuid:
+            try:
+                from core import db
+                db.sset("spuid", spuid)
+            except Exception:
+                pass
+            try:
+                self._page.context.add_cookies([{
+                    "name": "_SPUID", "value": spuid,
+                    "domain": ".5ka.ru", "path": "/",
+                }])
+            except Exception:
+                pass
+            logger.info(f"[Browser] _SPUID получен и сохранён: {spuid[:8]}...")
+        else:
+            logger.warning("[Browser] _SPUID не получен, продолжаем на свой риск")
 
     def restart(self) -> None:
-        """Перезапуск браузера + очистка памяти."""
         logger.info("[Browser] Перезапуск...")
         self.stop()
         gc.collect()
@@ -104,7 +125,6 @@ class BrowserManager:
         self.start()
 
     def stop(self) -> None:
-        """Остановить браузер и освободить ресурсы."""
         self._is_alive = False
         self._page = None
         if self._cm is not None:
@@ -119,7 +139,6 @@ class BrowserManager:
         logger.info("[Browser] Остановлен")
 
     def ensure_ready(self) -> None:
-        """Проверить готовность перед работой. Если сон — остановить; иначе — запустить."""
         if self.is_sleep_time():
             if self._is_alive:
                 logger.info("[Browser] Начало окна сна, остановка...")
