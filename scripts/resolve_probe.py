@@ -1,4 +1,4 @@
-# scripts/resolve_probe.py v9.1 — 3 попытки дозревания + хук заголовков сайта до загрузки
+# scripts/resolve_probe.py v10 — перехват запросов через Playwright (все фреймы) + выбор адреса
 import sys
 import json
 import time
@@ -14,33 +14,6 @@ HOME = "https://5ka.ru/"
 STORES = "https://5d.5ka.ru/api/orders/v1/orders/stores/?lon=37.62&lat=55.75"
 JS = ('async (a) => { try { const r = await fetch(a.u, {credentials:"include", headers:a.h||{}}); '
       'return {s:r.status, t:(await r.text()).slice(0,250)}; } catch(e) { return {s:0,t:String(e)}; } }')
-
-HOOK = """
-window.__cap = [];
-(function(){
-  function keep(u){ return u && (u.indexOf('5d.5ka.ru')>=0 || u.indexOf('/api/orders')>=0 || u.indexOf('/api/catalog')>=0); }
-  function dump(h){
-    var o = {};
-    try {
-      if (h && typeof h.forEach === 'function') { h.forEach(function(v,k){ o[k]=v; }); }
-      else if (h) { for (var k in h) { o[k]=h[k]; } }
-    } catch(e){}
-    return o;
-  }
-  var of = window.fetch;
-  window.fetch = function(input, init){
-    try {
-      var u = (typeof input === 'string') ? input : (input && input.url) || '';
-      if (keep(u)) { window.__cap.push({u:u, h:dump((init && init.headers) || (input && input.headers))}); }
-    } catch(e){}
-    return of.apply(this, arguments);
-  };
-  var xo = XMLHttpRequest.prototype.open, xs = XMLHttpRequest.prototype.setRequestHeader, xd = XMLHttpRequest.prototype.send;
-  XMLHttpRequest.prototype.open = function(m,u){ this.__u = u; this.__h = {}; return xo.apply(this, arguments); };
-  XMLHttpRequest.prototype.setRequestHeader = function(k,v){ try { this.__h = this.__h || {}; this.__h[k]=v; } catch(e){} return xs.apply(this, arguments); };
-  XMLHttpRequest.prototype.send = function(){ try { if (keep(this.__u)) window.__cap.push({u:this.__u, h:this.__h||{}}); } catch(e){} return xd.apply(this, arguments); };
-})();
-"""
 
 
 def show(n, r):
@@ -82,7 +55,7 @@ def _get_session(bm):
         if _mature(p):
             print(f"✅ каталог 200 (попытка {attempt}/3)", flush=True)
             return p
-        print(f"♻️ Не дозрело — перезапуск браузера (попытка {attempt}/3)", flush=True)
+        print(f"♻️ Перезапуск браузера (попытка {attempt}/3)", flush=True)
         try:
             bm.restart()
         except Exception as e:
@@ -93,52 +66,92 @@ def _get_session(bm):
 def main():
     db.init_schema()
     bm = BrowserManager()
+    reqs = []
     try:
         p = _get_session(bm)
         if p is None:
             print("❌ сессия не дозрела за 3 попытки", flush=True)
             return
 
-        p.add_init_script(HOOK)
+        def on_req(r):
+            u = r.url
+            if "5d.5ka.ru" in u or "/api/" in u:
+                try:
+                    reqs.append((u, dict(r.headers)))
+                except Exception:
+                    pass
+
+        p.on("request", on_req)
         try:
             p.goto(HOME, wait_until="domcontentloaded", timeout=60000)
         except Exception:
             pass
-        print("⏳ 30 сек: снимаем заголовки запросов сайта…", flush=True)
-        time.sleep(30)
-        cap = p.evaluate("window.__cap || []") or []
-        print(f"📡 Перехвачено запросов: {len(cap)}", flush=True)
+        time.sleep(20)
+        print(f"📡 После загрузки главной: {len(reqs)} запросов", flush=True)
+
+        try:
+            p.get_by_text("Уточните адрес доставки", exact=False).first.click(timeout=8000)
+            print("✅ Открыл выбор адреса", flush=True)
+        except Exception as e:
+            print("❌ Кнопка адреса:", str(e)[:60], flush=True)
+        time.sleep(2)
+        try:
+            p.locator("input:visible").first.fill("Москва, ул Снежная, 16", timeout=8000)
+            print("✅ Адрес вбит", flush=True)
+        except Exception as e:
+            print("❌ Ввод адреса:", str(e)[:60], flush=True)
+        time.sleep(4)
+        clicked = False
+        for sel in ("[role=option]", "[class*=suggest] li", "[class*=Suggest] div", "li"):
+            try:
+                p.locator(sel).first.click(timeout=4000)
+                clicked = True
+                print("✅ Кликнул подсказку:", sel, flush=True)
+                break
+            except Exception:
+                continue
+        if not clicked:
+            try:
+                p.keyboard.press("ArrowDown")
+                p.keyboard.press("Enter")
+                print("⌨️ ArrowDown + Enter", flush=True)
+            except Exception:
+                pass
+        time.sleep(15)
+        print(f"📡 Всего перехвачено: {len(reqs)}", flush=True)
 
         sets, seen = [], set()
-        for e in cap:
-            h = {k: v for k, v in (e.get("h") or {}).items()
-                 if k.lower().startswith("x-") or k.lower() == "authorization"}
-            if not h:
+        for u, h in reqs:
+            hh = {k: v for k, v in h.items()
+                  if k.lower().startswith("x-") or k.lower() == "authorization"}
+            if not hh:
                 continue
-            key = json.dumps(h, sort_keys=True)
+            key = json.dumps(hh, sort_keys=True)
             if key in seen:
                 continue
             seen.add(key)
-            sets.append((e.get("u", "")[:90], h))
-        for u, h in sets[:5]:
-            print("   ", u, "->", json.dumps(h, ensure_ascii=False)[:400], flush=True)
+            sets.append((u, hh))
+        for u, hh in sets[:6]:
+            print("   ", u[:100], "->", json.dumps(hh, ensure_ascii=False)[:400], flush=True)
         if not sets:
-            print("❌ заголовки не перехвачены", flush=True)
+            print("❌ Заголовки не перехвачены. Первые URL для разбора:", flush=True)
+            for u, _ in reqs[:15]:
+                print("   URL:", u[:120], flush=True)
             return
 
-        for u, h in sets[:5]:
-            hh = {k: v for k, v in h.items() if k.lower() not in ("content-type", "content-length", "host")}
-            r = p.evaluate(JS, {"u": STORES, "h": hh})
+        for u, hh in sets[:6]:
+            h2 = {k: v for k, v in hh.items() if k.lower() not in ("content-type", "content-length", "host")}
+            r = p.evaluate(JS, {"u": STORES, "h": h2})
             if show(f"заголовки сайта ({u[:40]})", r):
                 db.sset("geo_url", STORES)
                 db.sset("geo_method", "GET")
-                db.sset("geo_headers", json.dumps(hh))
+                db.sset("geo_headers", json.dumps(h2))
                 db.sset("geo_body", "")
                 print("   ^^^ РАБОЧИЙ ЗАПРОС СПИСКА сохранён", flush=True)
                 return
     finally:
         bm.stop()
-        print("=== probe9.1 завершён ===", flush=True)
+        print("=== probe10 завершён ===", flush=True)
 
 
 if __name__ == "__main__":
