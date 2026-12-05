@@ -1,7 +1,8 @@
-# scripts/resolve_probe.py v10 — перехват запросов через Playwright (все фреймы) + выбор адреса
+# scripts/resolve_probe.py v11 — реальные заголовки сайта + X-SESSION-ID варианты + жилые точки
 import sys
 import json
 import time
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -11,14 +12,26 @@ from collector.browser import BrowserManager
 
 CAT = "https://5d.5ka.ru/api/catalog/v2/stores/5156/categories?mode=store&include_restrict=true"
 HOME = "https://5ka.ru/"
-STORES = "https://5d.5ka.ru/api/orders/v1/orders/stores/?lon=37.62&lat=55.75"
+BASE = "https://5d.5ka.ru/api/orders/v1/orders/stores/"
+CAP = "tenant=ts5;clientVersion=0.1.1;timezone=+3;OS=webapp/;teamId=x5m;"
 JS = ('async (a) => { try { const r = await fetch(a.u, {credentials:"include", headers:a.h||{}}); '
-      'return {s:r.status, t:(await r.text()).slice(0,250)}; } catch(e) { return {s:0,t:String(e)}; } }')
+      'return {s:r.status, t:(await r.text()).slice(0,300)}; } catch(e) { return {s:0,t:String(e)}; } }')
+
+POINTS = [
+    (37.6481, 55.8543, "Снежная 16"),
+    (37.70, 55.80, "Северо-восток"),
+    (37.55, 55.70, "Запад"),
+    (37.85, 55.75, "Восток"),
+    (37.40, 55.85, "Северо-запад"),
+    (37.60, 55.65, "Юг"),
+    (37.75, 55.90, "Мытищи"),
+    (37.62, 55.75, "Центр"),
+]
 
 
 def show(n, r):
     s = r.get("s") if isinstance(r, dict) else None
-    print(("✅" if s == 200 else "❌"), n, "| status =", s, "|", str(r.get("t"))[:200].replace("\n", " "), flush=True)
+    print(("✅" if s == 200 else "❌"), n, "| status =", s, "|", str(r.get("t"))[:220].replace("\n", " "), flush=True)
     return s == 200
 
 
@@ -63,95 +76,82 @@ def _get_session(bm):
     return None
 
 
+def _headers(dev, sess=None):
+    h = {
+        "x-tenant-id": "TC5",
+        "x-device-id": dev,
+        "x-app-version": "0.1.1.dev",
+        "x-platform": "webapp",
+        "x-package-name": "ru.pyaterochka.app.browser.debug",
+        "x-capabilities": CAP,
+    }
+    if sess:
+        h["x-session-id"] = sess
+    return h
+
+
+def _url(lon, lat):
+    return f"{BASE}?lon={lon}&lat={lat}"
+
+
 def main():
     db.init_schema()
     bm = BrowserManager()
-    reqs = []
     try:
         p = _get_session(bm)
         if p is None:
             print("❌ сессия не дозрела за 3 попытки", flush=True)
             return
+        ck = {c["name"]: c["value"] for c in p.context.cookies()}
+        ls = p.evaluate("Object.fromEntries(Object.entries(localStorage))") or {}
+        dev = ck.get("_SPUID") or ls.get("encryptedUniqueWebId") or str(uuid.uuid4())
+        if len(dev) == 32:
+            dev = f"{dev[:8]}-{dev[8:12]}-{dev[12:16]}-{dev[16:20]}-{dev[20:]}"
+        print(f"🔑 device={dev}", flush=True)
 
-        def on_req(r):
-            u = r.url
-            if "5d.5ka.ru" in u or "/api/" in u:
-                try:
-                    reqs.append((u, dict(r.headers)))
-                except Exception:
-                    pass
-
-        p.on("request", on_req)
-        try:
-            p.goto(HOME, wait_until="domcontentloaded", timeout=60000)
-        except Exception:
-            pass
-        time.sleep(20)
-        print(f"📡 После загрузки главной: {len(reqs)} запросов", flush=True)
-
-        try:
-            p.get_by_text("Уточните адрес доставки", exact=False).first.click(timeout=8000)
-            print("✅ Открыл выбор адреса", flush=True)
-        except Exception as e:
-            print("❌ Кнопка адреса:", str(e)[:60], flush=True)
-        time.sleep(2)
-        try:
-            p.locator("input:visible").first.fill("Москва, ул Снежная, 16", timeout=8000)
-            print("✅ Адрес вбит", flush=True)
-        except Exception as e:
-            print("❌ Ввод адреса:", str(e)[:60], flush=True)
-        time.sleep(4)
-        clicked = False
-        for sel in ("[role=option]", "[class*=suggest] li", "[class*=Suggest] div", "li"):
-            try:
-                p.locator(sel).first.click(timeout=4000)
-                clicked = True
-                print("✅ Кликнул подсказку:", sel, flush=True)
+        sess_cands = [
+            ("без session", None),
+            ("encryptedSessionId", ck.get("encryptedSessionId") or ""),
+            ("_SPUID", ck.get("_SPUID") or ""),
+            ("uuid4", str(uuid.uuid4())),
+        ]
+        lon0, lat0, name0 = POINTS[0]
+        chosen = None
+        for label, sv in sess_cands:
+            if sv == "":
+                continue
+            h = _headers(dev, sv)
+            r = p.evaluate(JS, {"u": _url(lon0, lat0), "h": h})
+            if show(f"{name0} | {label}", r):
+                chosen = h
                 break
-            except Exception:
-                continue
-        if not clicked:
-            try:
-                p.keyboard.press("ArrowDown")
-                p.keyboard.press("Enter")
-                print("⌨️ ArrowDown + Enter", flush=True)
-            except Exception:
-                pass
-        time.sleep(15)
-        print(f"📡 Всего перехвачено: {len(reqs)}", flush=True)
-
-        sets, seen = [], set()
-        for u, h in reqs:
-            hh = {k: v for k, v in h.items()
-                  if k.lower().startswith("x-") or k.lower() == "authorization"}
-            if not hh:
-                continue
-            key = json.dumps(hh, sort_keys=True)
-            if key in seen:
-                continue
-            seen.add(key)
-            sets.append((u, hh))
-        for u, hh in sets[:6]:
-            print("   ", u[:100], "->", json.dumps(hh, ensure_ascii=False)[:400], flush=True)
-        if not sets:
-            print("❌ Заголовки не перехвачены. Первые URL для разбора:", flush=True)
-            for u, _ in reqs[:15]:
-                print("   URL:", u[:120], flush=True)
+        if chosen is None:
+            print("--- Пробую другие точки без session ---", flush=True)
+            h = _headers(dev)
+            for lon, lat, name in POINTS[1:]:
+                r = p.evaluate(JS, {"u": _url(lon, lat), "h": h})
+                if show(name, r):
+                    chosen = h
+                    break
+                time.sleep(1.5)
+        if chosen is None:
+            print("❌ Ни одна комбинация не дала список", flush=True)
             return
-
-        for u, hh in sets[:6]:
-            h2 = {k: v for k, v in hh.items() if k.lower() not in ("content-type", "content-length", "host")}
-            r = p.evaluate(JS, {"u": STORES, "h": h2})
-            if show(f"заголовки сайта ({u[:40]})", r):
-                db.sset("geo_url", STORES)
-                db.sset("geo_method", "GET")
-                db.sset("geo_headers", json.dumps(h2))
-                db.sset("geo_body", "")
-                print("   ^^^ РАБОЧИЙ ЗАПРОС СПИСКА сохранён", flush=True)
-                return
+        db.sset("geo_url", BASE)
+        db.sset("geo_method", "GET")
+        db.sset("geo_headers", json.dumps(chosen))
+        db.sset("geo_body", "")
+        print("💾 РАБОЧИЕ ЗАГОЛОВКИ сохранены", flush=True)
+        ok = 0
+        for lon, lat, name in POINTS:
+            r = p.evaluate(JS, {"u": _url(lon, lat), "h": chosen})
+            if show(f"проверка {name}", r):
+                ok += 1
+            time.sleep(1.5)
+        print(f"📊 Точек с ответом 200: {ok}/{len(POINTS)}", flush=True)
     finally:
         bm.stop()
-        print("=== probe10 завершён ===", flush=True)
+        print("=== probe11 завершён ===", flush=True)
 
 
 if __name__ == "__main__":
