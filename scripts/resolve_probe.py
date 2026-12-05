@@ -1,9 +1,8 @@
-# scripts/resolve_probe.py v7.0 — значения X-Tenant-Id / X-Session-Id / X-Capabilities из бандла + проба списка
+# scripts/resolve_probe.py v8.0 — полный набор заголовков как у сайта (TC5 regex + session/device + capabilities)
 import sys
 import json
 import time
 import re
-import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -41,7 +40,6 @@ def _mature(p):
             pass
         time.sleep(15)
         if _probe(p):
-            print(f"✅ каталог 200 (круг {round_})", flush=True)
             return True
         try:
             p.goto(HOME, wait_until="domcontentloaded", timeout=45000)
@@ -63,30 +61,38 @@ def main():
             return
         ck = {c["name"]: c["value"] for c in p.context.cookies()}
         ls = p.evaluate("Object.fromEntries(Object.entries(localStorage))") or {}
+        tok = ls.get("server_token") or ck.get("server_token") or ""
+        sess = ck.get("encryptedSessionId") or ls.get("encryptedUniqueWebId") or ""
+        dev = ls.get("encryptedUniqueWebId") or ""
 
-        print("--- GREP заголовков tenant/session/capabilities ---", flush=True)
-        nd = p.evaluate("JSON.stringify(window.__NEXT_DATA__||{})") or ""
         names = p.evaluate("performance.getEntriesByType('resource').map(e=>e.name).filter(n=>n.endsWith('.js'))") or []
-        sources = [("NEXT_DATA", nd)] + [(n, p.evaluate(JSF, n) or "") for n in names if "/chunks/" in n][:12]
-        shown = 0
-        for label, txt in sources:
-            for m in re.finditer(r'(?i)x-(tenant|session|capabilities)[a-z-]*', txt):
-                seg = txt[max(0, m.start() - 200):m.end() + 250]
-                print(f"   [{label}] …", seg.replace("\n", " "), "…", flush=True)
-                shown += 1
-                if shown >= 8:
-                    break
-            if shown >= 8:
+        tc5 = ""
+        for n in [x for x in names if "/chunks/" in x][:15]:
+            txt = p.evaluate(JSF, n) or ""
+            m = re.search(r'TC5\s*[:=]\s*"([^"]+)"', txt)
+            if m:
+                tc5 = m.group(1)
+                print(f"🔑 TC5 константа = {tc5}", flush=True)
                 break
-        if not shown:
-            print("   (заголовки не найдены явно)", flush=True)
+        if not tc5:
+            tc5 = "tc5"
+            print("⚠️ TC5 не найдена, пробую 'tc5'", flush=True)
 
-        sess = ck.get("encryptedSessionId") or ls.get("encryptedUniqueWebId") or str(uuid.uuid4())
+        base = {
+            "X-TENANT-ID": tc5,
+            "X-SESSION-ID": sess,
+            "X-DEVICE-ID": dev,
+            "X-PLATFORM": "webapp",
+            "X-APP-VERSION": "0.1.1.dev",
+            "X-PACKAGE-NAME": "ru.pyaterochka.app.browser.debug",
+        }
+        cap1 = f"tenant={tc5};OS=Web;"
+        cap2 = "OS=webapp/"
         combos = [
-            ("tenant=5ka + session + cap=delivery", {"X-Tenant-Id": "5ka", "X-Session-Id": sess, "X-Capabilities": "delivery"}),
-            ("tenant=5ka + session (без cap)", {"X-Tenant-Id": "5ka", "X-Session-Id": sess}),
-            ("tenant=1 + session + cap=delivery", {"X-Tenant-Id": "1", "X-Session-Id": sess, "X-Capabilities": "delivery"}),
-            ("tenant=5ka + session=spid", {"X-Tenant-Id": "5ka", "X-Session-Id": ck.get("spid", sess), "X-Capabilities": "delivery"}),
+            ("полный набор + cap tenant;OS=Web", dict(base, **{"x-capabilities": cap1})),
+            ("полный набор + cap OS=webapp/", dict(base, **{"x-capabilities": cap2})),
+            ("полный набор без cap", dict(base)),
+            ("полный набор + Bearer", dict(base, **{"x-capabilities": cap1, "Authorization": "Bearer " + tok})),
         ]
         for name, h in combos:
             r = p.evaluate(JS, {"u": STORES, "h": h})
@@ -99,7 +105,7 @@ def main():
                 break
     finally:
         bm.stop()
-        print("=== probe7 завершён ===", flush=True)
+        print("=== probe8 завершён ===", flush=True)
 
 
 if __name__ == "__main__":
