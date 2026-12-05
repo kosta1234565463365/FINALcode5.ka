@@ -3,6 +3,7 @@ import sys
 import json
 import time
 import re
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -64,20 +65,18 @@ def main():
         tok = ls.get("server_token") or ck.get("server_token") or ""
         sess = ck.get("encryptedSessionId") or ls.get("encryptedUniqueWebId") or ""
         dev = ls.get("encryptedUniqueWebId") or ""
-
         names = p.evaluate("performance.getEntriesByType('resource').map(e=>e.name).filter(n=>n.endsWith('.js'))") or []
+        app = [n for n in names if "/pages/_app-" in n]
+        txt = p.evaluate(JSF, app[0]) if app else ""
         tc5 = ""
-        for n in [x for x in names if "/chunks/" in x][:15]:
-            txt = p.evaluate(JSF, n) or ""
-            m = re.search(r'TC5\s*[:=]\s*"([^"]+)"', txt)
+        for pat in (r'TC5\s*[:=]\s*"([^"]+)"', r"TC5\s*[:=]\s*'([^']+)'"):
+            m = re.search(pat, txt or "")
             if m:
                 tc5 = m.group(1)
-                print(f"🔑 TC5 константа = {tc5}", flush=True)
                 break
+        print(f"🔑 TC5 = {tc5 or 'НЕ НАЙДЕНА'}", flush=True)
         if not tc5:
-            tc5 = "tc5"
-            print("⚠️ TC5 не найдена, пробую 'tc5'", flush=True)
-
+            tc5 = "5ka"
         base = {
             "X-TENANT-ID": tc5,
             "X-SESSION-ID": sess,
@@ -86,23 +85,28 @@ def main():
             "X-APP-VERSION": "0.1.1.dev",
             "X-PACKAGE-NAME": "ru.pyaterochka.app.browser.debug",
         }
-        cap1 = f"tenant={tc5};OS=Web;"
-        cap2 = "OS=webapp/"
-        combos = [
-            ("полный набор + cap tenant;OS=Web", dict(base, **{"x-capabilities": cap1})),
-            ("полный набор + cap OS=webapp/", dict(base, **{"x-capabilities": cap2})),
-            ("полный набор без cap", dict(base)),
-            ("полный набор + Bearer", dict(base, **{"x-capabilities": cap1, "Authorization": "Bearer " + tok})),
-        ]
-        for name, h in combos:
+        for cap in (f"tenant={tc5};OS=Web;", "OS=webapp/", ""):
+            h = dict(base)
+            h["x-capabilities"] = cap
             r = p.evaluate(JS, {"u": STORES, "h": h})
-            if show(name, r):
+            if show(f"cap={cap}", r):
                 db.sset("geo_url", STORES)
                 db.sset("geo_method", "GET")
                 db.sset("geo_headers", json.dumps(h))
                 db.sset("geo_body", "")
                 print("   ^^^ РАБОЧИЙ ЗАПРОС СПИСКА сохранён", flush=True)
-                break
+                return
+        h = dict(base)
+        h["x-capabilities"] = f"tenant={tc5};OS=Web;"
+        if tok:
+            h["Authorization"] = "Bearer " + tok
+        r = p.evaluate(JS, {"u": STORES, "h": h})
+        if show("с Bearer", r):
+            db.sset("geo_url", STORES)
+            db.sset("geo_method", "GET")
+            db.sset("geo_headers", json.dumps(h))
+            db.sset("geo_body", "")
+            print("   ^^^ РАБОЧИЙ ЗАПРОС СПИСКА сохранён", flush=True)
     finally:
         bm.stop()
         print("=== probe8 завершён ===", flush=True)
