@@ -1,9 +1,7 @@
-# scripts/resolve_probe.py v8.0 — полный набор заголовков как у сайта (TC5 regex + session/device + capabilities)
+# scripts/resolve_probe.py v9.0 — хук fetch/XHR до загрузки: снимаем РЕАЛЬНЫЕ заголовки сайта и повторяем запрос списка
 import sys
 import json
 import time
-import re
-import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -16,7 +14,33 @@ HOME = "https://5ka.ru/"
 STORES = "https://5d.5ka.ru/api/orders/v1/orders/stores/?lon=37.62&lat=55.75"
 JS = ('async (a) => { try { const r = await fetch(a.u, {credentials:"include", headers:a.h||{}}); '
       'return {s:r.status, t:(await r.text()).slice(0,250)}; } catch(e) { return {s:0,t:String(e)}; } }')
-JSF = 'async (u) => { try { const r = await fetch(u); return await r.text(); } catch(e) { return ""; } }'
+
+HOOK = """
+window.__cap = [];
+(function(){
+  function keep(u){ return u && (u.indexOf('5d.5ka.ru')>=0 || u.indexOf('/api/orders')>=0 || u.indexOf('/api/catalog')>=0); }
+  function dump(h){
+    var o = {};
+    try {
+      if (h && typeof h.forEach === 'function') { h.forEach(function(v,k){ o[k]=v; }); }
+      else if (h) { for (var k in h) { o[k]=h[k]; } }
+    } catch(e){}
+    return o;
+  }
+  var of = window.fetch;
+  window.fetch = function(input, init){
+    try {
+      var u = (typeof input === 'string') ? input : (input && input.url) || '';
+      if (keep(u)) { window.__cap.push({u:u, h:dump((init && init.headers) || (input && input.headers))}); }
+    } catch(e){}
+    return of.apply(this, arguments);
+  };
+  var xo = XMLHttpRequest.prototype.open, xs = XMLHttpRequest.prototype.setRequestHeader, xd = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function(m,u){ this.__u = u; this.__h = {}; return xo.apply(this, arguments); };
+  XMLHttpRequest.prototype.setRequestHeader = function(k,v){ try { this.__h = this.__h || {}; this.__h[k]=v; } catch(e){} return xs.apply(this, arguments); };
+  XMLHttpRequest.prototype.send = function(){ try { if (keep(this.__u)) window.__cap.push({u:this.__u, h:this.__h||{}}); } catch(e){} return xd.apply(this, arguments); };
+})();
+"""
 
 
 def show(n, r):
@@ -32,9 +56,9 @@ def _probe(p):
 
 def _mature(p):
     if _probe(p):
-        print("✅ каталог 200 (свежие куки)", flush=True)
+        print("✅ каталог 200", flush=True)
         return True
-    for round_ in range(3):
+    for _ in range(2):
         try:
             p.goto(CAT, wait_until="domcontentloaded", timeout=45000)
         except Exception:
@@ -46,7 +70,7 @@ def _mature(p):
             p.goto(HOME, wait_until="domcontentloaded", timeout=45000)
         except Exception:
             pass
-        time.sleep(30)
+        time.sleep(25)
     return False
 
 
@@ -56,60 +80,51 @@ def main():
     try:
         bm.start()
         p = bm.page
-        time.sleep(20)
+        time.sleep(15)
         if not _mature(p):
             print("❌ сессия не дозрела", flush=True)
             return
-        ck = {c["name"]: c["value"] for c in p.context.cookies()}
-        ls = p.evaluate("Object.fromEntries(Object.entries(localStorage))") or {}
-        tok = ls.get("server_token") or ck.get("server_token") or ""
-        sess = ck.get("encryptedSessionId") or ls.get("encryptedUniqueWebId") or ""
-        dev = ls.get("encryptedUniqueWebId") or ""
-        names = p.evaluate("performance.getEntriesByType('resource').map(e=>e.name).filter(n=>n.endsWith('.js'))") or []
-        app = [n for n in names if "/pages/_app-" in n]
-        txt = p.evaluate(JSF, app[0]) if app else ""
-        tc5 = ""
-        for pat in (r'TC5\s*[:=]\s*"([^"]+)"', r"TC5\s*[:=]\s*'([^']+)'"):
-            m = re.search(pat, txt or "")
-            if m:
-                tc5 = m.group(1)
-                break
-        print(f"🔑 TC5 = {tc5 or 'НЕ НАЙДЕНА'}", flush=True)
-        if not tc5:
-            tc5 = "5ka"
-        base = {
-            "X-TENANT-ID": tc5,
-            "X-SESSION-ID": sess,
-            "X-DEVICE-ID": dev,
-            "X-PLATFORM": "webapp",
-            "X-APP-VERSION": "0.1.1.dev",
-            "X-PACKAGE-NAME": "ru.pyaterochka.app.browser.debug",
-        }
-        for cap in (f"tenant={tc5};OS=Web;", "OS=webapp/", ""):
-            h = dict(base)
-            h["x-capabilities"] = cap
-            r = p.evaluate(JS, {"u": STORES, "h": h})
-            if show(f"cap={cap}", r):
+
+        p.add_init_script(HOOK)
+        try:
+            p.goto(HOME, wait_until="domcontentloaded", timeout=60000)
+        except Exception:
+            pass
+        print("⏳ 30 сек: сайт сам делает запросы, снимаем заголовки…", flush=True)
+        time.sleep(30)
+        cap = p.evaluate("window.__cap || []") or []
+        print(f"📡 Перехвачено запросов: {len(cap)}", flush=True)
+
+        sets, seen = [], set()
+        for e in cap:
+            h = {k: v for k, v in (e.get("h") or {}).items()
+                 if k.lower().startswith("x-") or k.lower() in ("authorization", "x-capabilities")}
+            if not h:
+                continue
+            key = json.dumps(h, sort_keys=True)
+            if key in seen:
+                continue
+            seen.add(key)
+            sets.append((e.get("u", "")[:90], h))
+        for u, h in sets[:5]:
+            print("   ", u, "->", json.dumps(h, ensure_ascii=False)[:400], flush=True)
+        if not sets:
+            print("❌ заголовки не перехвачены", flush=True)
+            return
+
+        for u, h in sets[:5]:
+            hh = {k: v for k, v in h.items() if k.lower() not in ("content-type", "content-length", "host")}
+            r = p.evaluate(JS, {"u": STORES, "h": hh})
+            if show(f"заголовки сайта ({u[:40]})", r):
                 db.sset("geo_url", STORES)
                 db.sset("geo_method", "GET")
-                db.sset("geo_headers", json.dumps(h))
+                db.sset("geo_headers", json.dumps(hh))
                 db.sset("geo_body", "")
                 print("   ^^^ РАБОЧИЙ ЗАПРОС СПИСКА сохранён", flush=True)
                 return
-        h = dict(base)
-        h["x-capabilities"] = f"tenant={tc5};OS=Web;"
-        if tok:
-            h["Authorization"] = "Bearer " + tok
-        r = p.evaluate(JS, {"u": STORES, "h": h})
-        if show("с Bearer", r):
-            db.sset("geo_url", STORES)
-            db.sset("geo_method", "GET")
-            db.sset("geo_headers", json.dumps(h))
-            db.sset("geo_body", "")
-            print("   ^^^ РАБОЧИЙ ЗАПРОС СПИСКА сохранён", flush=True)
     finally:
         bm.stop()
-        print("=== probe8 завершён ===", flush=True)
+        print("=== probe9 завершён ===", flush=True)
 
 
 if __name__ == "__main__":
