@@ -1,8 +1,10 @@
-# scripts/resolve_sap.py v1.2 — лог пустых ответов + больше времени на дозревание
+# scripts/resolve_sap.py v1.3 — watchdog от зависаний Playwright + лог пустых ответов
 import sys
+import os
 import json
 import time
 import random
+import threading
 import subprocess
 from pathlib import Path
 
@@ -17,6 +19,21 @@ BASE = "https://5d.5ka.ru/api/orders/v1/orders/stores/"
 JS = ('async (a) => { try { const r = await fetch(a.u, {credentials:"include", headers:a.h||{}}); '
       'return {s:r.status, t:(await r.text()).slice(0,600)}; } catch(e) { return {s:0,t:String(e)}; } }')
 
+_last = time.time()
+
+
+def touch():
+    global _last
+    _last = time.time()
+
+
+def _watch():
+    while True:
+        time.sleep(20)
+        if time.time() - _last > 300:
+            print("⏱ watchdog: 5 мин без прогресса — аварийный выход", flush=True)
+            os._exit(1)
+
 
 def probe(p):
     try:
@@ -30,25 +47,31 @@ def session(bm):
     for k in range(3):
         p = bm.page
         for t in range(4):
+            touch()
             time.sleep(20)
+            touch()
             if probe(p):
                 print(f"✅ сессия готова (инстанс {k+1}/3, проба {t+1}/4)", flush=True)
                 return p
             if t == 1:
                 try:
-                    p.goto(HOME, wait_until="domcontentloaded", timeout=30000)
+                    p.goto(HOME, wait_until="domcontentloaded", timeout=20000)
                 except Exception:
                     pass
+                touch()
         print(f"♻️ перезапуск браузера {k+1}/3", flush=True)
+        touch()
         try:
             bm.restart()
         except Exception:
             pass
+        touch()
     return None
 
 
 def main():
     db.init_schema()
+    threading.Thread(target=_watch, daemon=True).start()
     H = json.loads(db.sget("geo_headers", "{}") or "{}")
     if not H:
         print("❌ Нет geo_headers в БД", flush=True)
@@ -67,10 +90,12 @@ def main():
             return
         t0 = time.time()
         for i, r in enumerate(rows, 1):
+            touch()
             try:
                 resp = p.evaluate(JS, {"u": f"{BASE}?lon={r['lon']}&lat={r['lat']}", "h": H})
             except Exception:
                 resp = None
+            touch()
             d = None
             if resp and resp.get("s") == 200:
                 try:
@@ -106,6 +131,7 @@ def main():
                 print(f"✅ {i}/{len(rows)} | кодов {len(seen)} | привязано {done} | пусто {fail} | ETA {eta/60:.0f} мин", flush=True)
             if i % 400 == 0:
                 print("♻️ плановый перезапуск браузера", flush=True)
+                touch()
                 bm.restart()
                 p = session(bm)
                 if p is None:
