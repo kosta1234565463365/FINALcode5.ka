@@ -1,4 +1,4 @@
-# scripts/resolve_probe.py v9.0 — хук fetch/XHR до загрузки: снимаем РЕАЛЬНЫЕ заголовки сайта и повторяем запрос списка
+# scripts/resolve_probe.py v9.1 — до 3 перезапусков браузера для дозревания + хук заголовков сайта
 import sys
 import json
 import time
@@ -50,39 +50,53 @@ def show(n, r):
 
 
 def _probe(p):
-    r = p.evaluate(JS, {"u": CAT})
-    return bool(r and r.get("s") == 200)
+    try:
+        r = p.evaluate(JS, {"u": CAT})
+        return bool(r and r.get("s") == 200)
+    except Exception:
+        return False
 
 
 def _mature(p):
     if _probe(p):
-        print("✅ каталог 200", flush=True)
         return True
-    for _ in range(2):
+    try:
+        p.goto(CAT, wait_until="domcontentloaded", timeout=30000)
+    except Exception:
+        pass
+    time.sleep(10)
+    if _probe(p):
+        return True
+    try:
+        p.goto(HOME, wait_until="domcontentloaded", timeout=30000)
+    except Exception:
+        pass
+    time.sleep(15)
+    return _probe(p)
+
+
+def _get_session(bm):
+    for attempt in range(1, 4):
+        p = bm.page
+        time.sleep(20)
+        if _mature(p):
+            print(f"✅ каталог 200 (попытка {attempt})", flush=True)
+            return p
+        print(f"♻️ Не дозрело — перезапуск браузера (попытка {attempt}/3)", flush=True)
         try:
-            p.goto(CAT, wait_until="domcontentloaded", timeout=45000)
-        except Exception:
-            pass
-        time.sleep(15)
-        if _probe(p):
-            return True
-        try:
-            p.goto(HOME, wait_until="domcontentloaded", timeout=45000)
-        except Exception:
-            pass
-        time.sleep(25)
-    return False
+            bm.restart()
+        except Exception as e:
+            print("❌ перезапуск:", str(e)[:80], flush=True)
+    return None
 
 
 def main():
     db.init_schema()
     bm = BrowserManager()
     try:
-        bm.start()
-        p = bm.page
-        time.sleep(15)
-        if not _mature(p):
-            print("❌ сессия не дозрела", flush=True)
+        p = _get_session(bm)
+        if p is None:
+            print("❌ сессия не дозрела за 3 попытки", flush=True)
             return
 
         p.add_init_script(HOOK)
@@ -90,7 +104,7 @@ def main():
             p.goto(HOME, wait_until="domcontentloaded", timeout=60000)
         except Exception:
             pass
-        print("⏳ 30 сек: сайт сам делает запросы, снимаем заголовки…", flush=True)
+        print("⏳ 30 сек: снимаем заголовки запросов сайта…", flush=True)
         time.sleep(30)
         cap = p.evaluate("window.__cap || []") or []
         print(f"📡 Перехвачено запросов: {len(cap)}", flush=True)
@@ -98,7 +112,7 @@ def main():
         sets, seen = [], set()
         for e in cap:
             h = {k: v for k, v in (e.get("h") or {}).items()
-                 if k.lower().startswith("x-") or k.lower() in ("authorization", "x-capabilities")}
+                 if k.lower().startswith("x-") or k.lower() == "authorization"}
             if not h:
                 continue
             key = json.dumps(h, sort_keys=True)
@@ -124,7 +138,7 @@ def main():
                 return
     finally:
         bm.stop()
-        print("=== probe9 завершён ===", flush=True)
+        print("=== probe9.1 завершён ===", flush=True)
 
 
 if __name__ == "__main__":
