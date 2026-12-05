@@ -1,7 +1,4 @@
-# scripts/import_stores.py v3.0 — все магазины Москвы и области
-# 1) ждём созревания сессии по КАТАЛОГУ (доказанно рабочий запрос, 200)
-# 2) подбираем рабочий адрес списка магазинов из 5 вариантов
-# 3) долгий фоновый импорт сеткой, возобновление с места обрыва
+# scripts/import_stores.py v3.1 — без предварительных проб: тихий старт + ретраи как в рабочем scan_store
 import sys
 import json
 import time
@@ -13,25 +10,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core import db
 from collector.browser import BrowserManager
+from collector.fetcher import Fetcher
 from utils import geo
 
 LON_MIN, LON_MAX, LON_STEP = 35.90, 39.80, 0.07
 LAT_MIN, LAT_MAX, LAT_STEP = 54.40, 56.90, 0.045
 PAUSE = (1.5, 2.5)
 RESTART_EVERY = 400
-CAT_PROBE = "https://5d.5ka.ru/api/catalog/v2/stores/5156/categories?mode=store&include_restrict=true"
-
-JS = ('async (u) => { try { const r = await fetch(u, {credentials: "include"}); '
-      'return {s: r.status, t: await r.text()}; } catch(e) { return {s: 0, t: String(e)}; } }')
+QUIET_START = 20
+ABORT_EMPTY = 12
 
 
 def _variants(lon, lat):
     return [
         f"https://5d.5ka.ru/api/orders/v1/orders/stores/?lon={lon}&lat={lat}",
         f"https://5d.5ka.ru/api/orders/v1/orders/stores/?longitude={lon}&latitude={lat}",
-        f"https://5d.5ka.ru/api/orders/v3/stores/?lon={lon}&lat={lat}",
         f"https://5d.5ka.ru/api/orders/v3/orders/stores/?lon={lon}&lat={lat}",
-        f"https://5d.5ka.ru/api/catalog/v2/stores/?lon={lon}&lat={lat}",
     ]
 
 
@@ -47,64 +41,11 @@ def _grid():
     return pts
 
 
-def _fetch(bm, url):
-    try:
-        r = bm.page.evaluate(JS, url)
-        return r if r else None
-    except Exception:
-        return None
-
-
 def _total():
     c = db.get_conn()
     n = c.execute("SELECT COUNT(*) c FROM stores WHERE store_id NOT LIKE 'L%'").fetchone()["c"]
     c.close()
     return n
-
-
-def _wait_session(bm, timeout=180):
-    t0 = time.time()
-    while time.time() - t0 < timeout:
-        r = _fetch(bm, CAT_PROBE)
-        if r and r.get("s") == 200:
-            print(f"✅ Сессия дозрела за {int(time.time() - t0)} сек (каталог 200)", flush=True)
-            return True
-        time.sleep(5)
-    print("❌ Сессия не дозрела за 180 сек", flush=True)
-    return False
-
-
-def _pick_variant(bm):
-    points = ((37.62, 55.75), (37.6481, 55.8543), (37.70, 55.80))
-    for pi, (lon, lat) in enumerate(points):
-        for vi, u in enumerate(_variants(lon, lat)):
-            r = _fetch(bm, u)
-            if not r:
-                continue
-            if r.get("s") != 200:
-                if pi == 0:
-                    print(f"❌ {r.get('s')} {u[21:85]}", flush=True)
-                continue
-            try:
-                data = json.loads(r.get("t") or "[]")
-            except Exception:
-                continue
-            st = geo.as_store_list(data)
-            if st:
-                print(f"✅ РАБОЧИЙ АДРЕС списка: вариант {vi} | магазинов в ответе: {len(st)}", flush=True)
-                return vi
-    return None
-
-
-def _stores_at(bm, vi, lon, lat):
-    r = _fetch(bm, _variants(lon, lat)[vi])
-    if not r or r.get("s") != 200:
-        return []
-    try:
-        data = json.loads(r.get("t") or "[]")
-    except Exception:
-        return []
-    return geo.as_store_list(data)
 
 
 def _save(rows):
@@ -141,24 +82,31 @@ def main():
     db.init_schema()
     pts = _grid()
     start = int(db.sget("import_idx", "0") or 0)
-    print("=== ИМПОРТ: Москва + Московская область ===", flush=True)
+    print("=== ИМПОРТ: Москва + Московская область (v3.1) ===", flush=True)
     print(f"Точек сетки: {len(pts)} | старт с {start} | в базе сейчас: {_total()}", flush=True)
 
     bm = BrowserManager()
+    f = Fetcher(bm)
     new, seen, fail = 0, set(), 0
     try:
         bm.start()
-        if not _wait_session(bm):
-            return
-        vi = _pick_variant(bm)
-        if vi is None:
-            print("❌ Рабочего адреса списка магазинов нет (все варианты закрыты антиботом).", flush=True)
-            print("❌ Импорт не запущен. Единственный оставшийся путь — российский residential-прокси.", flush=True)
-            return
+        print(f"⏳ Тишина {QUIET_START} сек перед первым запросом…", flush=True)
+        time.sleep(QUIET_START)
         t0 = time.time()
         for i in range(start, len(pts)):
             lon, lat = pts[i]
-            rows = _stores_at(bm, vi, lon, lat)
+            rows = []
+            for u in _variants(lon, lat):
+                r = f._api(u, retries=2)
+                if not r:
+                    continue
+                try:
+                    data = json.loads(r.get("t") or "[]")
+                except Exception:
+                    continue
+                rows = geo.as_store_list(data)
+                if rows:
+                    break
             if rows:
                 fail = 0
                 new += _save(rows)
@@ -167,7 +115,8 @@ def main():
             else:
                 fail += 1
             db.sset("import_idx", str(i + 1))
-            if (i + 1) % 25 == 0:
+            bm.increment_request()
+            if i < 20 or (i + 1) % 25 == 0:
                 el = time.time() - t0
                 eta = el / max(1, i + 1 - start) * (len(pts) - i - 1)
                 print(f"✅ {i+1}/{len(pts)} | новых: {new} | уникальных: {len(seen)} | "
@@ -175,10 +124,9 @@ def main():
             if (i + 1) % RESTART_EVERY == 0:
                 print("♻️ Плановый перезапуск браузера (RAM)", flush=True)
                 bm.restart()
-                if not _wait_session(bm, 120):
-                    break
-            if i - start >= 14 and not seen and fail >= 15:
-                print("❌ Первые 15 точек пустые — останавливаюсь, чтобы не жечь время.", flush=True)
+                time.sleep(QUIET_START)
+            if fail >= ABORT_EMPTY and not seen:
+                print("❌ Первые 12 точек пустые даже с ретраями — останавливаюсь.", flush=True)
                 return
             time.sleep(random.uniform(*PAUSE))
         db.sset("import_idx", "0")
