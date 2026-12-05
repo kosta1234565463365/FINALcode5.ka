@@ -1,9 +1,8 @@
-# collector/runner.py v4.2 CANON — исправлена обработка ответа гео (dict/str)
+# collector/runner.py v4.3 CANON — v4.2 + OSM-точки не сканируются волнами/прозвоном/обслуживанием
 import time, logging, sys, json, gc, re, subprocess
 from datetime import datetime
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
 from core import db, tasks, notify
 from core.config import (MSK, CLEANUP_TIME, CLEANUP_DAYS, BACKUP_TIME, WATCHDOG_EMPTY,
                          ACTIVE_NODATA_DAYS, EXPECTED_PING_DAYS, CHRONIC_COUNT, CHRONIC_DAYS, CALL_TAIL_S)
@@ -17,13 +16,17 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(levelna
 logger = logging.getLogger("runner")
 HOST = "https://5ka.ru/"
 
+
 def _now(): return datetime.now(MSK)
+
 
 def _ram_mb():
     with open("/proc/meminfo") as f:
         for line in f:
-            if line.startswith("MemAvailable:"): return int(line.split()[1]) // 1024
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) // 1024
     return 0
+
 
 def _save_spuid(bm):
     try:
@@ -34,11 +37,13 @@ def _save_spuid(bm):
         pass
     return False
 
+
 def _has_spuid(bm):
     try:
         return any(c.get("name") == "_SPUID" for c in bm.page.context.cookies())
     except Exception:
         return False
+
 
 def _refresh_session(bm, tries=3):
     for t in range(tries):
@@ -59,21 +64,26 @@ def _refresh_session(bm, tries=3):
                 logger.info(f"[Runner] session: _SPUID получен (попытка {t})")
                 return True
         logger.warning(f"[Runner] session: _SPUID нет, перезапуск браузера (попытка {t})")
-        try: bm.stop()
-        except Exception: pass
+        try:
+            bm.stop()
+        except Exception:
+            pass
         time.sleep(5)
     return _has_spuid(bm)
+
 
 def full_stores():
     c = db.get_conn()
     rows = c.execute("""SELECT DISTINCT s.store_id, s.address FROM stores s
-        WHERE s.status='active' OR s.store_id IN (
-            SELECT us.store_id FROM user_stores us JOIN users u ON u.user_id=us.user_id
-            WHERE u.active_until > ?)""", (db.now_ts(),)).fetchall()
+                        WHERE s.store_id NOT LIKE 'OSM%' AND (s.status='active' OR s.store_id IN (
+                        SELECT us.store_id FROM user_stores us JOIN users u ON u.user_id=us.user_id
+                        WHERE u.active_until > ?))""", (db.now_ts(),)).fetchall()
     c.close()
     if not rows:
-        rows = db.stores_by_status("active") + db.stores_by_status("expected")
+        rows = [r for r in db.stores_by_status("active") + db.stores_by_status("expected")
+                if not r["store_id"].startswith("OSM")]
     return [(r["store_id"], r["address"]) for r in rows]
+
 
 def full_pass(f, bm):
     stores = full_stores()
@@ -94,12 +104,14 @@ def full_pass(f, bm):
             logger.error(f"[Runner] {sid}: {e}")
     return total
 
+
 def point_pass(f):
     c = db.get_conn()
     rows = c.execute("SELECT store_id, plu FROM deals WHERE status IN ('active','paused_stock') AND last_ts >= ?", (db.now_ts() - 36 * 3600,)).fetchall()
     c.close()
     by = {}
-    for r in rows: by.setdefault(r["store_id"], []).append(r["plu"])
+    for r in rows:
+        by.setdefault(r["store_id"], []).append(r["plu"])
     if not by:
         logger.info("[Runner] 08:00: нет PLU"); return
     for sid, pl in by.items():
@@ -109,8 +121,10 @@ def point_pass(f):
         except Exception as e:
             logger.error(f"[Runner] {sid}: {e}")
 
+
 def _as_store_list(data):
     return geo.as_store_list(data)
+
 
 def _geo_stores(f, bm, lon, lat):
     variants = [geo.GEO_URL.format(lon=lon, lat=lat),
@@ -140,6 +154,7 @@ def _geo_stores(f, bm, lon, lat):
                 _save_spuid(bm); return stores
         time.sleep(2)
     return []
+
 
 def discover_pending(f, bm):
     c = db.get_conn()
@@ -171,21 +186,28 @@ def discover_pending(f, bm):
         db.add_alert(f"🏪 Магазин по ссылке активирован: {real} ({a})", "info", real)
         logger.info(f"[Runner] discover {sid} -> {real}")
 
+
 def status_maintenance(f):
     now = db.now_ts()
     for s in db.stores_by_status("active"):
+        if s["store_id"].startswith("OSM"):
+            continue
         if now - (s["last_seen_at"] or 0) > ACTIVE_NODATA_DAYS * 86400:
             if not f.ping_store(s["store_id"]):
                 time.sleep(300)
                 if not f.ping_store(s["store_id"]):
                     db.set_store_status(s["store_id"], "alarm", "system", None, "нет связи 2 дня + 2 пинга")
     for s in db.stores_by_status("expected"):
+        if s["store_id"].startswith("OSM"):
+            continue
         if now - (s["last_ping"] or s["created_at"]) > EXPECTED_PING_DAYS * 86400:
             if not f.ping_store(s["store_id"]):
                 time.sleep(300)
                 if not f.ping_store(s["store_id"]):
                     db.set_store_status(s["store_id"], "alarm", "system", None, "ожидающий: нет ответа на пинг")
     for s in db.stores_by_status("alarm"):
+        if s["store_id"].startswith("OSM"):
+            continue
         f.ping_store(s["store_id"])
         c = db.get_conn()
         n = c.execute("SELECT COUNT(*) c FROM store_status_history WHERE store_id=? AND to_status='alarm' AND ts>=?",
@@ -195,9 +217,11 @@ def status_maintenance(f):
             c = db.get_conn(); c.execute("UPDATE stores SET chronic_count=? WHERE store_id=?", (n, s["store_id"])); c.commit(); c.close()
             db.add_alert(f"🔁 {s['store_id']}: хронический будильник ({n} за 30д)", "warn", s["store_id"])
 
+
 def run_tasks(f, bm):
     t = tasks.next_task()
-    if not t: return
+    if not t:
+        return
     p = json.loads(t["payload_json"] or "{}")
     try:
         if t["task_type"] == "refresh":
@@ -214,7 +238,8 @@ def run_tasks(f, bm):
             db.sset("ram_clean_result", str(max(0, after - before)))
         elif t["task_type"] == "mass_call":
             city = p.get("city", ""); pct = p.get("pct", 30)
-            stores = [s for s in db.stores_by_status("active") + db.stores_by_status("expected") if s["city"] == city]
+            stores = [s for s in db.stores_by_status("active") + db.stores_by_status("expected")
+                      if s["city"] == city and not s["store_id"].startswith("OSM")]
             total = len(stores) or 1
             data = []; start = time.monotonic()
             for i, s in enumerate(stores):
@@ -236,6 +261,7 @@ def run_tasks(f, bm):
     except Exception as e:
         logger.error(f"[Runner] task {t['id']}: {e}"); tasks.finish(t["id"], False)
 
+
 def cleanup_job():
     c = db.get_conn()
     cur = c.execute("DELETE FROM prices WHERE ts < ?", (db.now_ts() - CLEANUP_DAYS * 86400,))
@@ -243,10 +269,11 @@ def cleanup_job():
     n = baselines.recompute_all()
     logger.info(f"[Runner] очистка: {cur.rowcount} записей, баз пересчитано {n}")
 
+
 def main():
     db.init_schema()
     scheduler.ensure_today_schedule()
-    logger.info("=== 5ka-collector v4.2 запущен ===")
+    logger.info("=== 5ka-collector v4.3 запущен ===")
     subprocess.run(["pkill", "-f", "camoufox"], capture_output=True)
     subprocess.run(["pkill", "-f", "firefox"], capture_output=True)
     time.sleep(2)
@@ -267,23 +294,31 @@ def main():
             if hm >= CLEANUP_TIME and last_cleanup != day:
                 cleanup_job(); last_cleanup = day
             if hm >= BACKUP_TIME and last_backup != day:
-                try: bkp.run_backup()
-                except Exception as e: logger.error(f"[Runner] backup: {e}")
+                try:
+                    bkp.run_backup()
+                except Exception as e:
+                    logger.error(f"[Runner] backup: {e}")
                 last_backup = day
             if now.minute == 0 and last_maint != hm:
-                try: status_maintenance(f)
-                except Exception as e: logger.error(f"[Runner] maint: {e}")
+                try:
+                    status_maintenance(f)
+                except Exception as e:
+                    logger.error(f"[Runner] maint: {e}")
                 last_maint = hm
             if not scheduler.is_sleep_window():
                 if now.minute % 10 == 0 and last_keepalive != hm:
                     last_keepalive = hm
                     if bm._is_alive:
-                        if not _has_spuid(bm): _refresh_session(bm, tries=1)
-                        else: _save_spuid(bm)
+                        if not _has_spuid(bm):
+                            _refresh_session(bm, tries=1)
+                        else:
+                            _save_spuid(bm)
                 if now.minute % 10 == 5 and last_discover != hm:
                     last_discover = hm
-                    try: discover_pending(f, bm)
-                    except Exception as e: logger.error(f"[Runner] discover: {e}")
+                    try:
+                        discover_pending(f, bm)
+                    except Exception as e:
+                        logger.error(f"[Runner] discover: {e}")
             run_tasks(f, bm)
             if db.kill_switch():
                 time.sleep(5); continue
@@ -292,7 +327,8 @@ def main():
             if db.sget("call_barrier", "0") == "1":
                 time.sleep(5); continue
             if scheduler.is_sleep_window():
-                if bm._is_alive: bm.stop()
+                if bm._is_alive:
+                    bm.stop()
                 time.sleep(60); continue
             secs = scheduler.seconds_until_next_wave()
             if secs is None:
@@ -314,7 +350,7 @@ def main():
                     empty_streak = empty_streak + 1 if not total else 0
                     if empty_streak >= WATCHDOG_EMPTY:
                         db.add_alert("🛍 WATCHDOG: 3 пустых прохода парсера подряд!", "critical", critical=1)
-                        empty_streak = 0
+                    empty_streak = 0
                 cnt = notify.build_notifications()
                 logger.info(f"[Runner] уведомлений поставлено: {cnt}")
             except Exception as e:
@@ -325,6 +361,7 @@ def main():
         logger.info("[Runner] Ctrl+C")
     finally:
         bm.stop(); logger.info("=== остановлен ===")
+
 
 if __name__ == "__main__":
     main()
