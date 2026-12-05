@@ -1,4 +1,4 @@
-# collector/browser.py v4.0 — проба готовности по КАТАЛОГУ (доказанно рабочий запрос)
+# collector/browser.py v5.0 — ждём дозревания сессии до 180 сек, проба по рабочему магазину
 import gc
 import time
 import logging
@@ -18,8 +18,8 @@ SITE_URL = "https://" + "5ka.ru/"
 API_HOST = "https://5d." + "5ka.ru"
 SP_COOKIES = ("spid", "spjs")
 COOKIE_WAIT = 60
-API_WAIT = 60
-PROBE_EVERY = 3
+API_WAIT = 180
+PROBE_EVERY = 5
 
 _JS = ('async (u) => { try { const r = await fetch(u, {credentials: "include"}); '
        'return {s: r.status, t: (await r.text()).slice(0, 120)}; } '
@@ -27,12 +27,12 @@ _JS = ('async (u) => { try { const r = await fetch(u, {credentials: "include"});
 
 
 def _probe_store() -> str:
-    """Берём любой рабочий магазин из базы; запасной — 5156."""
+    """Магазин с наибольшим числом записей цен = заведомо рабочий."""
     try:
         from core import db
         c = db.get_conn()
-        r = c.execute("SELECT store_id FROM stores WHERE status IN ('active','expected') "
-                      "AND store_id NOT LIKE 'L%' ORDER BY last_seen_at DESC LIMIT 1").fetchone()
+        r = c.execute("SELECT store_id FROM prices WHERE store_id NOT LIKE 'L%' "
+                      "GROUP BY store_id ORDER BY COUNT(*) DESC LIMIT 1").fetchone()
         c.close()
         if r:
             return r["store_id"]
@@ -121,18 +121,19 @@ class BrowserManager:
             time.sleep(1)
         logger.info(f"[Browser] Куки ServicePipe: {'получены' if got else 'НЕ получены'}")
 
-        deadline = time.time() + API_WAIT
+        t0 = time.time()
+        deadline = t0 + API_WAIT
         last = None
         while time.time() < deadline:
             s = self._probe()
             if s == 200:
-                logger.info("[Browser] Каталог ответил 200 — сессия рабочая")
+                logger.info(f"[Browser] Каталог ответил 200 через {int(time.time()-t0)} сек — сессия дозрела")
                 return True
             if s != last:
-                logger.info(f"[Browser] жду готовности каталога, ответ: {s}")
+                logger.info(f"[Browser] жду сессию ({int(time.time()-t0)} сек), ответ: {s}")
                 last = s
             time.sleep(PROBE_EVERY)
-        logger.warning("[Browser] Каталог не вышел на 200 за таймаут")
+        logger.warning(f"[Browser] Каталог не вышел на 200 за {API_WAIT} сек")
         return False
 
     def ensure_api(self) -> bool:
