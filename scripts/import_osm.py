@@ -1,4 +1,4 @@
-# scripts/import_osm.py v1.0 — все «Пятёрочки» Москвы и области из OpenStreetMap (Overpass), бесплатно
+# scripts/import_osm.py v1.1 — исправлен синтаксис Overpass QL (одни скобки bbox)
 import sys
 import json
 import urllib.request
@@ -13,18 +13,20 @@ from utils import geo
 OVERPASS = "https://overpass-api.de/api/interpreter"
 BBOX = (54.40, 35.90, 56.90, 39.80)          # юг, запад, север, восток: Москва + область
 MOW_BBOX = (55.14, 36.80, 56.02, 37.96)      # границы города Москва
-QUERY = """
+
+QUERY = f"""
 [out:json][timeout:240];
 (
-  nwr["name"="Пятёрочка"](BB);
-  nwr["brand"="Пятёрочка"](BB);
-  nwr["brand:en"="Pyaterochka"](BB);
+  nwr["name"="Пятёрочка"]({BBOX[0]},{BBOX[1]},{BBOX[2]},{BBOX[3]});
+  nwr["brand"="Пятёрочка"]({BBOX[0]},{BBOX[1]},{BBOX[2]},{BBOX[3]});
+  nwr["brand:en"="Pyaterochka"]({BBOX[0]},{BBOX[1]},{BBOX[2]},{BBOX[3]});
 );
 out center tags;
-""".replace("BB", "(%s,%s,%s,%s)" % BBOX)
+"""
 
 
 def _fetch():
+    print("Запрос к Overpass:", QUERY.strip(), flush=True)
     req = urllib.request.Request(
         OVERPASS,
         data=urllib.parse.urlencode({"data": QUERY}).encode(),
