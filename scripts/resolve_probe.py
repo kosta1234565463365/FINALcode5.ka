@@ -1,4 +1,4 @@
-# scripts/resolve_probe.py v5.0 — контекст вызова orders/stores из бандла + GET/POST варианты параметров
+# scripts/resolve_probe.py v6.0 — не подменяем свежие куки; восстановление только localStorage при неудаче
 import sys
 import json
 import time
@@ -31,34 +31,53 @@ def _probe(p):
     return bool(r and r.get("s") == 200)
 
 
-def _restore(p):
+def _restore_ls(p):
     raw = db.sget("sess_dump", "")
     if not raw:
-        return
+        return False
     try:
         d = json.loads(raw)
         if time.time() - d.get("ts", 0) > 6 * 3600:
-            return
-        p.context.add_cookies(d.get("cookies", []))
+            return False
         ls = d.get("ls", {})
-        if ls:
-            p.add_init_script("const o=" + json.dumps(ls) + ";for(const k in o){try{localStorage.setItem(k,o[k])}catch(e){}}")
-        print("♻️ Сессия восстановлена из БД", flush=True)
+        if not ls:
+            return False
+        p.add_init_script("const o=" + json.dumps(ls) + ";for(const k in o){try{localStorage.setItem(k,o[k])}catch(e){}}")
+        p.reload(wait_until="domcontentloaded", timeout=45000)
+        print("♻️ localStorage восстановлен, страница перезагружена", flush=True)
+        return True
+    except Exception:
+        return False
+
+
+def _save(p):
+    try:
+        d = {"ts": time.time(),
+             "cookies": p.context.cookies(),
+             "ls": p.evaluate("Object.fromEntries(Object.entries(localStorage))") or {}}
+        db.sset("sess_dump", json.dumps(d))
+        print("💾 Сессия сохранена", flush=True)
     except Exception:
         pass
 
 
 def _mature(p):
-    for round_ in range(3):
+    if _probe(p):
+        print("✅ каталог 200 (свежие куки)", flush=True)
+        return True
+    if _restore_ls(p):
+        time.sleep(15)
         if _probe(p):
-            print(f"✅ каталог 200 (круг {round_})", flush=True)
+            print("✅ каталог 200 (после восстановления localStorage)", flush=True)
             return True
+    for round_ in range(3):
         try:
             p.goto(CAT, wait_until="domcontentloaded", timeout=45000)
         except Exception:
             pass
         time.sleep(15)
         if _probe(p):
+            print(f"✅ каталог 200 (顶层-челлендж, круг {round_})", flush=True)
             return True
         try:
             p.goto(HOME, wait_until="domcontentloaded", timeout=45000)
@@ -74,11 +93,16 @@ def main():
     try:
         bm.start()
         p = bm.page
-        _restore(p)
         time.sleep(20)
         if not _mature(p):
             print("❌ сессия не дозрела", flush=True)
             return
+        _save(p)
+        try:
+            p.goto(HOME, wait_until="domcontentloaded", timeout=45000)
+        except Exception:
+            pass
+        time.sleep(10)
         ls = p.evaluate("Object.fromEntries(Object.entries(localStorage))") or {}
         ck = {c["name"]: c["value"] for c in p.context.cookies()}
         tok = ls.get("server_token") or ck.get("server_token") or ""
@@ -126,7 +150,7 @@ def main():
                 break
     finally:
         bm.stop()
-        print("=== probe5 завершён ===", flush=True)
+        print("=== probe6 завершён ===", flush=True)
 
 
 if __name__ == "__main__":
