@@ -1,4 +1,4 @@
-# scripts/resolve_sap.py v1.3 — watchdog от зависаний Playwright + лог пустых ответов
+# scripts/resolve_sap.py v1.4 — тихий режим: 1 инстанс, 3 пробы, без перезапусков
 import sys
 import os
 import json
@@ -14,7 +14,6 @@ from core import db
 from collector.browser import BrowserManager
 
 CAT = "https://5d.5ka.ru/api/catalog/v2/stores/5156/categories?mode=store&include_restrict=true"
-HOME = "https://5ka.ru/"
 BASE = "https://5d.5ka.ru/api/orders/v1/orders/stores/"
 JS = ('async (a) => { try { const r = await fetch(a.u, {credentials:"include", headers:a.h||{}}); '
       'return {s:r.status, t:(await r.text()).slice(0,600)}; } catch(e) { return {s:0,t:String(e)}; } }')
@@ -44,28 +43,15 @@ def probe(p):
 
 
 def session(bm):
-    for k in range(3):
-        p = bm.page
-        for t in range(4):
-            touch()
-            time.sleep(20)
-            touch()
-            if probe(p):
-                print(f"✅ сессия готова (инстанс {k+1}/3, проба {t+1}/4)", flush=True)
-                return p
-            if t == 1:
-                try:
-                    p.goto(HOME, wait_until="domcontentloaded", timeout=20000)
-                except Exception:
-                    pass
-                touch()
-        print(f"♻️ перезапуск браузера {k+1}/3", flush=True)
+    p = bm.page
+    for t in range(3):
         touch()
-        try:
-            bm.restart()
-        except Exception:
-            pass
+        time.sleep(20)
         touch()
+        if probe(p):
+            print(f"✅ сессия готова (проба {t+1}/3)", flush=True)
+            return p
+    print("❌ сессия не дозрела за 3 пробы — выход (следующая попытка по расписанию)", flush=True)
     return None
 
 
@@ -86,7 +72,6 @@ def main():
     try:
         p = session(bm)
         if p is None:
-            print("❌ сессия не дозрела", flush=True)
             return
         t0 = time.time()
         for i, r in enumerate(rows, 1):
@@ -129,14 +114,6 @@ def main():
                 el = time.time() - t0
                 eta = el / i * (len(rows) - i)
                 print(f"✅ {i}/{len(rows)} | кодов {len(seen)} | привязано {done} | пусто {fail} | ETA {eta/60:.0f} мин", flush=True)
-            if i % 400 == 0:
-                print("♻️ плановый перезапуск браузера", flush=True)
-                touch()
-                bm.restart()
-                p = session(bm)
-                if p is None:
-                    print("❌ сессия пропала — стоп", flush=True)
-                    return
             if fail >= 40:
                 print("❌ 40 пустых подряд — стоп", flush=True)
                 return
