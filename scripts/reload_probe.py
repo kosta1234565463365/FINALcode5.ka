@@ -1,4 +1,4 @@
-# scripts/reload_probe.py v1.0 — проверка: помогает ли повторная навигация после антибота
+# scripts/reload_probe.py v2.0 — сколько времени ServicePipe решает челлендж сам
 import sys
 import time
 from pathlib import Path
@@ -8,26 +8,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import db
 from collector.browser import BrowserManager
 
-SITE = "https://5ka.ru/"
 URL = "https://5d.5ka.ru/api/catalog/v2/stores/5156/categories?mode=store&include_restrict=true"
 JS = ('async (u) => { try { const r = await fetch(u, {credentials:"include"}); '
-      'return {s:r.status, t:(await r.text()).slice(0,80)}; } catch(e) { return {s:0,t:String(e)}; } }')
-
-
-def shot(p, tag):
-    try:
-        u = p.url
-    except Exception:
-        u = "?"
-    try:
-        t = p.title()
-    except Exception:
-        t = "?"
-    try:
-        r = p.evaluate(JS, URL)
-    except Exception as e:
-        r = {"s": -1, "t": str(e)[:70]}
-    print(f"[{tag}] url={u[:60]} title={t[:40]} status={r.get('s')} {str(r.get('t'))[:70]}", flush=True)
+      'return {s:r.status, t:(await r.text()).slice(0,60)}; } catch(e) { return {s:0,t:String(e)}; } }')
 
 
 def main():
@@ -35,17 +18,29 @@ def main():
     bm = BrowserManager()
     try:
         p = bm.page
-        shot(p, "сразу после start")
-        time.sleep(20)
-        shot(p, "+20 сек")
-        try:
-            p.goto(SITE, wait_until="load", timeout=60000)
-        except Exception as e:
-            print("goto:", str(e)[:80], flush=True)
-        time.sleep(5)
-        shot(p, "после повторной навигации")
-        time.sleep(20)
-        shot(p, "+20 сек после навигации")
+        t0 = time.time()
+        for i in range(20):
+            try:
+                u = p.url
+            except Exception:
+                u = "?"
+            ch = "CHALLENGE" if "back_location" in u else "clean"
+            try:
+                ck = len(p.context.cookies())
+            except Exception:
+                ck = -1
+            print(f"[{int(time.time()-t0):3d}s] {ch:9} cookies={ck} url={u[:70]}", flush=True)
+            if ch == "clean":
+                try:
+                    r = p.evaluate(JS, URL)
+                except Exception as e:
+                    r = {"s": -1, "t": str(e)[:60]}
+                print(f"      fetch status={r.get('s')} {str(r.get('t'))[:60]}", flush=True)
+                if r.get("s") == 200:
+                    print("✅ челлендж решён, API отвечает", flush=True)
+                    return
+            time.sleep(15)
+        print("❌ за 5 минут челлендж не решён", flush=True)
     finally:
         bm.stop()
         print("=== reload_probe завершён ===", flush=True)
