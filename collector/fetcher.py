@@ -1,7 +1,6 @@
-# collector/fetcher.py v3.2 CANON
-# Ядро метода не тронуто: Camoufox fetch(credentials:include), include_restrict,
-# limit=100 offset+=len, паузы 1.5-2.5, ретраи 4x5с, рестарт браузера каждые 65.
-# v3.1: mode=delivery как запасной. v3.2: лог HTTP-статуса и тела при отказе.
+# collector/fetcher.py v3.3 CANON
+# Ядро: Camoufox fetch(credentials:include), include_restrict, limit=100 offset+=len, паузы 1.5-2.5.
+# v3.3: окно limit+offset<=1000; 400/404 без ретраев; экспоненциальная пауза при NetworkError.
 import json, time, random, logging
 from typing import List, Dict, Optional, Tuple, Any
 
@@ -13,6 +12,7 @@ from collector import baselines
 
 logger = logging.getLogger(__name__)
 HOST = "https://5d." + "5ka.ru"
+MAX_WINDOW = 1000
 
 class Fetcher:
     def __init__(self, browser: BrowserManager, watchdog=None):
@@ -23,18 +23,24 @@ class Fetcher:
                     'return {s: r.status, t: await r.text()}; } catch(e) { return {s:0, t:String(e)}; } }')
 
     def _api(self, url: str, retries: int = RETRIES) -> Optional[Dict]:
-        for _ in range(retries):
+        delay = RETRY_PAUSE
+        for i in range(retries):
             try:
                 r = self.browser.page.evaluate(self._js, url)
-                if r and r.get("s") == 200:
+                s = r.get("s") if r else None
+                if s == 200:
                     return r
+                if s in (400, 404):
+                    logger.warning(f"[Fetcher] HTTP {s} (без ретрая) | {url[:95]} | {str(r.get('t'))[:90]}")
+                    return None
                 if r:
-                    logger.warning(f"[Fetcher] HTTP {r.get('s')} | {url[:95]} | {str(r.get('t'))[:110]}")
+                    logger.warning(f"[Fetcher] HTTP {s} | {url[:95]} | {str(r.get('t'))[:90]}")
                 else:
                     logger.warning(f"[Fetcher] нет ответа | {url[:95]}")
             except Exception as e:
                 logger.warning(f"[Fetcher] api: {e}")
-            time.sleep(RETRY_PAUSE)
+            time.sleep(delay)
+            delay = min(delay * 3, 45)
         return None
 
     def _safe_json(self, text: str, ctx: str = "") -> Any:
@@ -53,19 +59,21 @@ class Fetcher:
     def get_categories_raw(self, store_id) -> Tuple[bool, List[Dict]]:
         mode = self._modes.get(store_id, "store")
         r = self._api(self._cats_url(store_id, mode))
-        data = self._safe_json(r.get("t", ""), f"cats/{store_id}") if r else None
+        if not r:
+            return False, []
+        data = self._safe_json(r.get("t", ""), f"cats/{store_id}")
         cats = data if isinstance(data, list) else []
         if cats:
             return True, cats
         if mode == "store":
-            r2 = self._api(self._cats_url(store_id, "delivery"), retries=2)
+            r2 = self._api(self._cats_url(store_id, "delivery"), retries=1)
             if r2:
                 d2 = self._safe_json(r2.get("t", ""), f"cats-delivery/{store_id}")
                 if isinstance(d2, list) and d2:
                     self._modes[store_id] = "delivery"
                     logger.info(f"[Fetcher] {store_id}: режим delivery ({len(d2)} категорий)")
                     return True, d2
-        return (True, []) if r else (False, [])
+        return True, []
 
     def get_categories(self, store_id) -> List[Dict]:
         return self.get_categories_raw(store_id)[1]
@@ -73,7 +81,7 @@ class Fetcher:
     def get_products(self, store_id, cat_id) -> List[Dict]:
         out, offset = [], 0
         mode = self._modes.get(store_id, "store")
-        while True:
+        while offset + PAGE_LIMIT <= MAX_WINDOW:
             url = (f"{HOST}/api/catalog/v2/stores/{store_id}/categories/{cat_id}/products"
                    f"?mode={mode}&include_restrict=true&limit={PAGE_LIMIT}&offset={offset}")
             r = self._api(url)
