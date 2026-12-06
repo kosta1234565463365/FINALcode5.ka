@@ -1,7 +1,7 @@
-# collector/fetcher.py v3.1 CANON
+# collector/fetcher.py v3.2 CANON
 # Ядро метода не тронуто: Camoufox fetch(credentials:include), include_restrict,
 # limit=100 offset+=len, паузы 1.5-2.5, ретраи 4x5с, рестарт браузера каждые 65.
-# v3.1: магазины доставки требуют mode=delivery — пробуем store, при отказе delivery, режим кэшируется.
+# v3.1: mode=delivery как запасной. v3.2: лог HTTP-статуса и тела при отказе.
 import json, time, random, logging
 from typing import List, Dict, Optional, Tuple, Any
 
@@ -28,6 +28,10 @@ class Fetcher:
                 r = self.browser.page.evaluate(self._js, url)
                 if r and r.get("s") == 200:
                     return r
+                if r:
+                    logger.warning(f"[Fetcher] HTTP {r.get('s')} | {url[:95]} | {str(r.get('t'))[:110]}")
+                else:
+                    logger.warning(f"[Fetcher] нет ответа | {url[:95]}")
             except Exception as e:
                 logger.warning(f"[Fetcher] api: {e}")
             time.sleep(RETRY_PAUSE)
