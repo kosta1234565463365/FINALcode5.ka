@@ -1,7 +1,7 @@
-# collector/fetcher.py v3.0 CANON
-# Ядро метода не тронуто: Camoufox fetch(credentials:include), mode=store&include_restrict,
+# collector/fetcher.py v3.1 CANON
+# Ядро метода не тронуто: Camoufox fetch(credentials:include), include_restrict,
 # limit=100 offset+=len, паузы 1.5-2.5, ретраи 4x5с, рестарт браузера каждые 65.
-# Новое: baselines (stable_7d/p80), скрытый обвал на записи, статусы broken/будильник.
+# v3.1: магазины доставки требуют mode=delivery — пробуем store, при отказе delivery, режим кэшируется.
 import json, time, random, logging
 from typing import List, Dict, Optional, Tuple, Any
 
@@ -18,6 +18,7 @@ class Fetcher:
     def __init__(self, browser: BrowserManager, watchdog=None):
         self.browser = browser
         self.watchdog = watchdog
+        self._modes = {}
         self._js = ('async (u) => { try { const r = await fetch(u, {credentials: "include"}); '
                     'return {s: r.status, t: await r.text()}; } catch(e) { return {s:0, t:String(e)}; } }')
 
@@ -42,21 +43,35 @@ class Fetcher:
         time.sleep(random.uniform(PAUSE_MIN, PAUSE_MAX))
         self.browser.increment_request()
 
+    def _cats_url(self, store_id, mode):
+        return f"{HOST}/api/catalog/v2/stores/{store_id}/categories?mode={mode}&include_restrict=true"
+
     def get_categories_raw(self, store_id) -> Tuple[bool, List[Dict]]:
-        url = f"{HOST}/api/catalog/v2/stores/{store_id}/categories?mode=store&include_restrict=true"
-        r = self._api(url)
-        if not r: return False, []
-        data = self._safe_json(r.get("t", ""), f"cats/{store_id}")
-        return True, (data if isinstance(data, list) else [])
+        mode = self._modes.get(store_id, "store")
+        r = self._api(self._cats_url(store_id, mode))
+        data = self._safe_json(r.get("t", ""), f"cats/{store_id}") if r else None
+        cats = data if isinstance(data, list) else []
+        if cats:
+            return True, cats
+        if mode == "store":
+            r2 = self._api(self._cats_url(store_id, "delivery"), retries=2)
+            if r2:
+                d2 = self._safe_json(r2.get("t", ""), f"cats-delivery/{store_id}")
+                if isinstance(d2, list) and d2:
+                    self._modes[store_id] = "delivery"
+                    logger.info(f"[Fetcher] {store_id}: режим delivery ({len(d2)} категорий)")
+                    return True, d2
+        return (True, []) if r else (False, [])
 
     def get_categories(self, store_id) -> List[Dict]:
         return self.get_categories_raw(store_id)[1]
 
     def get_products(self, store_id, cat_id) -> List[Dict]:
         out, offset = [], 0
+        mode = self._modes.get(store_id, "store")
         while True:
             url = (f"{HOST}/api/catalog/v2/stores/{store_id}/categories/{cat_id}/products"
-                   f"?mode=store&include_restrict=true&limit={PAGE_LIMIT}&offset={offset}")
+                   f"?mode={mode}&include_restrict=true&limit={PAGE_LIMIT}&offset={offset}")
             r = self._api(url)
             if not r: break
             data = self._safe_json(r.get("t", ""), f"prods/{store_id}/{cat_id}")
