@@ -1,6 +1,7 @@
-# collector/fetcher.py v3.3 CANON
+# collector/fetcher.py v3.4 CANON
 # Ядро: Camoufox fetch(credentials:include), include_restrict, limit=100 offset+=len, паузы 1.5-2.5.
-# v3.3: окно limit+offset<=1000; 400/404 без ретраев; экспоненциальная пауза при NetworkError.
+# v3.3: окно<=1000, 400/404 без ретраев, экспоненциальная пауза.
+# v3.4: ждём завершения челленджа ServicePipe (back_location в URL), не сбивая его запросами.
 import json, time, random, logging
 from typing import List, Dict, Optional, Tuple, Any
 
@@ -22,9 +23,28 @@ class Fetcher:
         self._js = ('async (u) => { try { const r = await fetch(u, {credentials: "include"}); '
                     'return {s: r.status, t: await r.text()}; } catch(e) { return {s:0, t:String(e)}; } }')
 
+    def _challenge_active(self) -> bool:
+        try:
+            return "back_location" in (self.browser.page.url or "")
+        except Exception:
+            return False
+
+    def _wait_challenge(self, timeout: int = 150) -> None:
+        if not self._challenge_active():
+            return
+        logger.info("[Fetcher] челлендж ServicePipe активен — ждём завершения, запросы не шлём")
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            time.sleep(5)
+            if not self._challenge_active():
+                logger.info("[Fetcher] челлендж завершён — продолжаем")
+                return
+        logger.warning("[Fetcher] челлендж не завершился за 150с")
+
     def _api(self, url: str, retries: int = RETRIES) -> Optional[Dict]:
         delay = RETRY_PAUSE
         for i in range(retries):
+            self._wait_challenge()
             try:
                 r = self.browser.page.evaluate(self._js, url)
                 s = r.get("s") if r else None
