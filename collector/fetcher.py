@@ -1,7 +1,7 @@
-# collector/fetcher.py v3.5 CANON
+# collector/fetcher.py v3.6 CANON
 # Ядро: Camoufox fetch(credentials:include), include_restrict, limit=100 offset+=len, паузы 1.5-2.5.
 # v3.3: окно<=1000, 400/404 без ретраев, экспоненциальная пауза.
-# v3.5: челлендж-редирект не дорешивается — ждём 30с и перезапускаем браузер (до 3 раз).
+# v3.6: без перезапусков браузера; челлендж 45с -> пауза 30мин; 2 NetworkError -> пауза 15мин.
 import json, time, random, logging
 from typing import List, Dict, Optional, Tuple, Any
 
@@ -20,8 +20,20 @@ class Fetcher:
         self.browser = browser
         self.watchdog = watchdog
         self._modes = {}
+        self._blocked_until = 0.0
         self._js = ('async (u) => { try { const r = await fetch(u, {credentials: "include"}); '
                     'return {s: r.status, t: await r.text()}; } catch(e) { return {s:0, t:String(e)}; } }')
+
+    def _blocked(self) -> bool:
+        return time.time() < self._blocked_until
+
+    def _cool(self, seconds: int, why: str):
+        self._blocked_until = time.time() + seconds
+        logger.warning(f"[Fetcher] {why} — пауза {seconds//60} мин, запросы не шлём")
+        try:
+            self.browser.stop()
+        except Exception:
+            pass
 
     def _challenge_active(self) -> bool:
         try:
@@ -29,33 +41,27 @@ class Fetcher:
         except Exception:
             return False
 
-    def _wait_challenge(self, timeout: int = 30) -> None:
-        for attempt in range(3):
+    def _wait_challenge(self, timeout: int = 45) -> None:
+        if self._blocked() or not self._challenge_active():
+            return
+        logger.info("[Fetcher] челлендж — ждём 45с без запросов")
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            time.sleep(5)
             if not self._challenge_active():
+                logger.info("[Fetcher] челлендж завершён — продолжаем")
                 return
-            logger.info("[Fetcher] челлендж-редирект — ждём 30с")
-            deadline = time.time() + timeout
-            while time.time() < deadline:
-                time.sleep(5)
-                if not self._challenge_active():
-                    logger.info("[Fetcher] челлендж завершён — продолжаем")
-                    return
-            logger.warning(f"[Fetcher] челлендж висит — перезапуск браузера ({attempt+1}/3)")
-            try:
-                self.browser.stop()
-            except Exception:
-                pass
-            try:
-                self.browser.page
-            except Exception as e:
-                logger.warning(f"[Fetcher] перезапуск: {e}")
-            time.sleep(10)
-        logger.warning("[Fetcher] челлендж не ушёл за 3 перезапуска")
+        self._cool(1800, "челлендж не ушёл")
 
     def _api(self, url: str, retries: int = RETRIES) -> Optional[Dict]:
         delay = RETRY_PAUSE
+        net_fails = 0
         for i in range(retries):
+            if self._blocked():
+                return None
             self._wait_challenge()
+            if self._blocked():
+                return None
             try:
                 r = self.browser.page.evaluate(self._js, url)
                 s = r.get("s") if r else None
@@ -64,10 +70,15 @@ class Fetcher:
                 if s in (400, 404):
                     logger.warning(f"[Fetcher] HTTP {s} (без ретрая) | {url[:95]} | {str(r.get('t'))[:90]}")
                     return None
+                if s == 0:
+                    net_fails += 1
                 if r:
                     logger.warning(f"[Fetcher] HTTP {s} | {url[:95]} | {str(r.get('t'))[:90]}")
                 else:
                     logger.warning(f"[Fetcher] нет ответа | {url[:95]}")
+                if net_fails >= 2:
+                    self._cool(900, "сеть режет запросы")
+                    return None
             except Exception as e:
                 logger.warning(f"[Fetcher] api: {e}")
             time.sleep(delay)
@@ -88,6 +99,8 @@ class Fetcher:
         return f"{HOST}/api/catalog/v2/stores/{store_id}/categories?mode={mode}&include_restrict=true"
 
     def get_categories_raw(self, store_id) -> Tuple[bool, List[Dict]]:
+        if self._blocked():
+            return False, []
         mode = self._modes.get(store_id, "store")
         r = self._api(self._cats_url(store_id, mode))
         if not r:
@@ -113,6 +126,8 @@ class Fetcher:
         out, offset = [], 0
         mode = self._modes.get(store_id, "store")
         while offset + PAGE_LIMIT <= MAX_WINDOW:
+            if self._blocked():
+                break
             url = (f"{HOST}/api/catalog/v2/stores/{store_id}/categories/{cat_id}/products"
                    f"?mode={mode}&include_restrict=true&limit={PAGE_LIMIT}&offset={offset}")
             r = self._api(url)
@@ -169,6 +184,8 @@ class Fetcher:
         return ok and bool(cats)
 
     def scan_store(self, store_id) -> Tuple[int, bool]:
+        if self._blocked():
+            return 0, False
         http_ok, cats = self.get_categories_raw(store_id)
         if not http_ok:
             return 0, False
@@ -178,6 +195,8 @@ class Fetcher:
             return 0, True
         total, bad = 0, 0
         for c in cats:
+            if self._blocked():
+                break
             cid = str(c.get("id") or ""); cname = str(c.get("name") or "")
             if not cid: continue
             prods = self.get_products(store_id, cid)
@@ -205,7 +224,7 @@ class Fetcher:
             stats["missing_in_catalog"] = len(plu_list); return stats
         want = set(plu_list)
         for c in cats:
-            if not want: break
+            if not want or self._blocked(): break
             cid = str(c.get("id") or ""); cname = str(c.get("name") or "")
             if not cid: continue
             for it in self.get_products(store_id, cid):
@@ -221,7 +240,7 @@ class Fetcher:
     def run_cycle(self, store_ids) -> Dict[str, int]:
         res = {}
         for sid in store_ids:
-            if self.browser.is_sleep_time():
+            if self.browser.is_sleep_time() or self._blocked():
                 self.browser.stop(); break
             try:
                 n, ok = self.scan_store(sid); res[sid] = n
