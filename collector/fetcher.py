@@ -1,7 +1,7 @@
-# collector/fetcher.py v3.4 CANON
+# collector/fetcher.py v3.5 CANON
 # Ядро: Camoufox fetch(credentials:include), include_restrict, limit=100 offset+=len, паузы 1.5-2.5.
 # v3.3: окно<=1000, 400/404 без ретраев, экспоненциальная пауза.
-# v3.4: ждём завершения челленджа ServicePipe (back_location в URL), не сбивая его запросами.
+# v3.5: челлендж-редирект не дорешивается — ждём 30с и перезапускаем браузер (до 3 раз).
 import json, time, random, logging
 from typing import List, Dict, Optional, Tuple, Any
 
@@ -29,17 +29,28 @@ class Fetcher:
         except Exception:
             return False
 
-    def _wait_challenge(self, timeout: int = 150) -> None:
-        if not self._challenge_active():
-            return
-        logger.info("[Fetcher] челлендж ServicePipe активен — ждём завершения, запросы не шлём")
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            time.sleep(5)
+    def _wait_challenge(self, timeout: int = 30) -> None:
+        for attempt in range(3):
             if not self._challenge_active():
-                logger.info("[Fetcher] челлендж завершён — продолжаем")
                 return
-        logger.warning("[Fetcher] челлендж не завершился за 150с")
+            logger.info("[Fetcher] челлендж-редирект — ждём 30с")
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                time.sleep(5)
+                if not self._challenge_active():
+                    logger.info("[Fetcher] челлендж завершён — продолжаем")
+                    return
+            logger.warning(f"[Fetcher] челлендж висит — перезапуск браузера ({attempt+1}/3)")
+            try:
+                self.browser.stop()
+            except Exception:
+                pass
+            try:
+                self.browser.page
+            except Exception as e:
+                logger.warning(f"[Fetcher] перезапуск: {e}")
+            time.sleep(10)
+        logger.warning("[Fetcher] челлендж не ушёл за 3 перезапуска")
 
     def _api(self, url: str, retries: int = RETRIES) -> Optional[Dict]:
         delay = RETRY_PAUSE
