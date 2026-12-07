@@ -1,4 +1,4 @@
-# scripts/reload_probe.py v4.0 — почему не дорешивается челлендж: ошибки JS и сети
+# scripts/reload_probe.py v5.0 — решающая проба доступа после остывания IP
 import sys
 import time
 from pathlib import Path
@@ -8,7 +8,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import db
 from collector.browser import BrowserManager
 
-SITE = "https://5ka.ru/"
+URL = "https://5d.5ka.ru/api/catalog/v2/stores/5156/categories?mode=store&include_restrict=true"
+JS = ('async (u) => { try { const r = await fetch(u, {credentials:"include"}); '
+      'return {s:r.status, t:(await r.text()).slice(0,120)}; } catch(e) { return {s:0,t:String(e)}; } }')
 
 
 def main():
@@ -16,30 +18,29 @@ def main():
     bm = BrowserManager()
     try:
         p = bm.page
-        p.on("console", lambda m: print(f"CONSOLE {m.type}: {m.text[:160]}", flush=True))
-        p.on("pageerror", lambda e: print(f"PAGEERROR: {str(e)[:160]}", flush=True))
-        p.on("requestfailed", lambda r: print(f"REQFAIL: {r.url[:90]} :: {r.failure}", flush=True))
-        try:
-            p.goto(SITE, wait_until="domcontentloaded", timeout=60000)
-        except Exception as e:
-            print("goto:", str(e)[:90], flush=True)
-        t0 = time.time()
-        for i in range(6):
-            time.sleep(15)
+        for i in range(5):
+            time.sleep(20)
+            try:
+                r = p.evaluate(JS, URL)
+            except Exception as e:
+                r = {"s": -1, "t": str(e)[:80]}
+            try:
+                html = p.content()
+            except Exception:
+                html = ""
+            mark = "captcha" in html.lower()
             try:
                 u = p.url
             except Exception:
                 u = "?"
-            print(f"[{int(time.time()-t0):3d}s] url={u[:80]}", flush=True)
-        try:
-            html = p.content()
-            print("HTML_LEN:", len(html), flush=True)
-            print("HTML_HEAD:", html[:400].replace("\n", " "), flush=True)
-        except Exception as e:
-            print("content:", str(e)[:90], flush=True)
+            print(f"[{(i+1)*20:3d}s] status={r.get('s')} captcha_html={mark} url={u[:45]} | {str(r.get('t'))[:80]}", flush=True)
+            if r.get("s") == 200:
+                print("✅ ДОСТУП ЕСТЬ — можно запускать парсинг", flush=True)
+                return
+        print("❌ доступа нет — капча держит", flush=True)
     finally:
         bm.stop()
-        print("=== reload_probe завершён ===", flush=True)
+        print("=== проба завершена ===", flush=True)
 
 
 if __name__ == "__main__":
