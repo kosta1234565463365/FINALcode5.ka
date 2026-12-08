@@ -1,7 +1,8 @@
-# collector/fetcher.py v3.6 CANON
+# collector/fetcher.py v3.7 CANON
 # Ядро: Camoufox fetch(credentials:include), include_restrict, limit=100 offset+=len, паузы 1.5-2.5.
 # v3.3: окно<=1000, 400/404 без ретраев, экспоненциальная пауза.
-# v3.6: без перезапусков браузера; челлендж 45с -> пауза 30мин; 2 NetworkError -> пауза 15мин.
+# v3.6: без перезапусков; челлендж 45с -> пауза 30мин; 2 NetworkError -> пауза 15мин.
+# v3.7: передышка 25-35с после каждых 6 запросов; браузер не рвём внутри сбора.
 import json, time, random, logging
 from typing import List, Dict, Optional, Tuple, Any
 
@@ -14,6 +15,7 @@ from collector import baselines
 logger = logging.getLogger(__name__)
 HOST = "https://5d." + "5ka.ru"
 MAX_WINDOW = 1000
+BREATH_EVERY = 6
 
 class Fetcher:
     def __init__(self, browser: BrowserManager, watchdog=None):
@@ -21,6 +23,7 @@ class Fetcher:
         self.watchdog = watchdog
         self._modes = {}
         self._blocked_until = 0.0
+        self._req = 0
         self._js = ('async (u) => { try { const r = await fetch(u, {credentials: "include"}); '
                     'return {s: r.status, t: await r.text()}; } catch(e) { return {s:0, t:String(e)}; } }')
 
@@ -93,7 +96,11 @@ class Fetcher:
 
     def _pause(self):
         time.sleep(random.uniform(PAUSE_MIN, PAUSE_MAX))
-        self.browser.increment_request()
+        self._req += 1
+        if self._req % BREATH_EVERY == 0:
+            extra = random.uniform(25, 35)
+            logger.info(f"[Fetcher] передышка {extra:.0f}с после {self._req} запросов")
+            time.sleep(extra)
 
     def _cats_url(self, store_id, mode):
         return f"{HOST}/api/catalog/v2/stores/{store_id}/categories?mode={mode}&include_restrict=true"
