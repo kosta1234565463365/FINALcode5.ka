@@ -303,5 +303,5 @@ if __name__ == "__main__":
     print(("✅" if codes else "❌") + " справочник", flush=True)
     print(("✅" if pg.get("totalCount") else "❌") + " каталог со скидками", flush=True)
     print(("✅" if pg.get("hasMore") else "⚠️") + " пагинация", flush=True)
-    print(("✅" if d else "❌") + f " Искатель >=50%: {len(d)}", flush=True)
+    print(("✅" if d else "❌") + f" Искатель >=50%: {len(d)}", flush=True)
     print(("✅" if len(dist) > 1 else "⚠️") + " мультимагазинность", flush=True)
