@@ -1,4 +1,4 @@
-# scripts/probe_magnit.py v7.0 — остаток + справочник магазинов Магнита
+# scripts/probe_magnit.py v7.1 — остаток + справочник магазинов Магнита
 import json, re, gzip, time, urllib.request
 from collections import Counter
 
@@ -13,12 +13,11 @@ def get(url):
         "User-Agent": UA, "Accept-Encoding": "gzip",
         "Accept": "text/html,application/xhtml+xml",
         "Accept-Language": "ru-RU,ru;q=0.9"})
-    t = time.time()
     with urllib.request.urlopen(req, timeout=40) as r:
         raw = r.read()
         if (r.headers.get("Content-Encoding") or "").lower() == "gzip":
             raw = gzip.decompress(raw)
-        return r.status, raw.decode("utf-8", "ignore"), time.time() - t
+        return r.status, raw.decode("utf-8", "ignore")
 
 
 def payload(html):
@@ -39,8 +38,8 @@ def payload(html):
     return best
 
 
-def deref(data, i, depth=0):
-    if depth > 5:
+def deref(data, i, d=0):
+    if d > 5:
         return "..."
     if not isinstance(i, int):
         return i
@@ -48,52 +47,41 @@ def deref(data, i, depth=0):
         return None
     v = data[i]
     if isinstance(v, dict):
-        return {k: deref(data, x, depth + 1) for k, x in v.items()}
+        return {k: deref(data, x, d + 1) for k, x in v.items()}
     if isinstance(v, list):
-        return [deref(data, x, depth + 1) for x in v[:8]]
+        return [deref(data, x, d + 1) for x in v[:6]]
     return v
 
 
-def j(v, n=200):
+def j(v, n=260):
     try:
         return json.dumps(v, ensure_ascii=False)[:n]
     except Exception:
         return str(v)[:n]
 
 
-def plu_of(img):
-    if not isinstance(img, str):
-        return ""
-    frag = img.rsplit("/", 1)[-1]
-    m = re.match(r"(\d{6,13})", frag)
-    return m.group(1) if m else ""
-
-
-print("=== МАГНИТ: ОСТАТОК + МАГАЗИНЫ v7.0 ===", flush=True)
-st, html, dt = get(URL)
-print(f"[{'OK ' if st == 200 else 'FAIL'}] HTTP {st} | {dt:.1f}s | {len(html)} симв", flush=True)
+print("=== МАГНИТ: ОСТАТОК + МАГАЗИНЫ v7.1 ===", flush=True)
+st, html = get(URL)
+print(f"[{'OK ' if st == 200 else 'FAIL'}] HTTP {st} | {len(html)} симв", flush=True)
 data = payload(html)
 if not data:
     print("[FAIL] payload не найден", flush=True)
     raise SystemExit(1)
-print(f"[OK ] payload: {len(data)} элементов", flush=True)
+print(f"[OK ] payload: {len(data)}", flush=True)
 
 sigs = Counter()
 for v in data:
     if isinstance(v, dict):
         sigs[tuple(sorted(v.keys()))] += 1
-print(f"\n── СИГНАТУРЫ (топ-14 из {len(sigs)}) ──", flush=True)
-for keys, n in sigs.most_common(14):
-    print(f"  {n:>4}x  {','.join(keys)[:150]}", flush=True)
+print(f"\n── СИГНАТУРЫ (топ-12 из {len(sigs)}) ──", flush=True)
+for k, n in sigs.most_common(12):
+    print(f"  {n:>4}x  {','.join(k)[:130]}", flush=True)
 
-print("\n── 1. ОБЪЕКТЫ С quantity (ОСТАТОК) ──", flush=True)
 qs = [i for i, v in enumerate(data) if isinstance(v, dict) and "quantity" in v]
-print(f"найдено: {len(qs)}", flush=True)
+print(f"\n── 1. ОСТАТОК (quantity): {len(qs)} объектов ──", flush=True)
 for i in qs[:4]:
-    o = deref(data, i)
-    print(f"  [{i}] {j(o, 320)}", flush=True)
+    print(f"  [{i}] {j(deref(data, i), 300)}", flush=True)
 
-print("\n── 2. МАГАЗИНЫ (код / адрес / координаты) ──", flush=True)
 stores = []
 for i, v in enumerate(data):
     if not isinstance(v, dict):
@@ -102,49 +90,49 @@ for i, v in enumerate(data):
     if ("storecode" in ks or "code" in ks) and (
             "address" in ks or "lat" in ks or "latitude" in ks or "city" in ks):
         stores.append((i, deref(data, i)))
-print(f"найдено: {len(stores)}", flush=True)
-for i, o in stores[:6]:
-    print(f"  [{i}] {j(o, 300)}", flush=True)
+print(f"\n── 2. МАГАЗИНЫ: {len(stores)} ──", flush=True)
+for i, o in stores[:5]:
+    print(f"  [{i}] {j(o, 280)}", flush=True)
 
-print("\n── 3. ВСЕ 6-ЗНАЧНЫЕ КОДЫ ──", flush=True)
 codes = sorted({v for v in data if isinstance(v, str) and re.fullmatch(r"\d{6}", v)})
-print(f"количество: {len(codes)}", flush=True)
-print(" ", codes[:40], flush=True)
+print(f"\n── 3. КОДОВ 6 ЦИФР: {len(codes)} ──", flush=True)
+print(" ", codes[:30], flush=True)
 
-print("\n── 4. АДРЕСА ──", flush=True)
-addrs = sorted({v for v in data if isinstance(v, str)
-                and len(v) > 12 and re.search(r"(ул\.|улица|просп|ш\.|д\.|г\.)", v, re.I)})
-print(f"найдено: {len(addrs)}", flush=True)
-for a in addrs[:8]:
-    print("  ", a[:110], flush=True)
+addrs = sorted({v for v in data if isinstance(v, str) and len(v) > 12
+                and re.search(r"(ул\.|улица|просп|ш\.|д\.)", v, re.I)})
+print(f"\n── 4. АДРЕСОВ: {len(addrs)} ──", flush=True)
+for a in addrs[:6]:
+    print("  ", a[:100], flush=True)
 
-print("\n── 5. КООРДИНАТЫ ──", flush=True)
-coords = [v for v in data if isinstance(v, (int, float)) and 54 < v < 58]
-lons = [v for v in data if isinstance(v, (int, float)) and 35 < v < 40]
-print(f"широт: {len(coords)} {coords[:6]} | долгот: {len(lons)} {lons[:6]}", flush=True)
+lat = [v for v in data if isinstance(v, (int, float)) and 54 < v < 58]
+lon = [v for v in data if isinstance(v, (int, float)) and 35 < v < 40]
+print(f"\n── 5. КООРДИНАТЫ: широт {len(lat)} {lat[:4]} | долгот {len(lon)} {lon[:4]}", flush=True)
 
-print("\n── 6. API-ПУТИ И ХОСТЫ ──", flush=True)
 paths = sorted({v for v in data if isinstance(v, str) and v.startswith("/")
-                and re.search(r"(api|goods|catalog|store|shop|promo)", v, re.I)})
-for p in paths[:20]:
-    print("  ", p[:110], flush=True)
+                and re.search(r"(api|goods|catalog|store|shop)", v, re.I)})
+print(f"\n── 6. ПУТИ: {len(paths)} ──", flush=True)
+for p in paths[:14]:
+    print("  ", p[:100], flush=True)
+
 hosts = sorted({v for v in data if isinstance(v, str) and v.startswith("http")})
-for h in hosts[:14]:
-    print("  H", h[:110], flush=True)
+print(f"\n── 7. ХОСТЫ: {len(hosts)} ──", flush=True)
+for h in hosts[:10]:
+    print("  ", h[:100], flush=True)
 
-print("\n── 7. PLU ИЗ КАРТИНКИ ──", flush=True)
 imgs = [v for v in data if isinstance(v, str) and "promo-images" in v]
+print("\n── 8. PLU ИЗ КАРТИНКИ ──", flush=True)
 for im in imgs[:3]:
-    print(f"  PLU={plu_of(im) or 'НЕТ'} | {im[:80]}", flush=True)
+    m = re.match(r"(\d{6,13})", im.rsplit("/", 1)[-1])
+    print(f"  PLU={m.group(1) if m else 'НЕТ'} | {im[:70]}", flush=True)
 
-print("\n" + "=" * 50, flush=True)
+print("\n" + "=" * 46, flush=True)
 print("✅ остаток есть" if qs else "❌ остатка нет", flush=True)
-print(f"✅ магазинов с кодом+адресом: {len(stores)}" if stores else "⚠️ магазины не распознаны", flush=True)
-print(f"✅ кодов магазинов: {len(codes)}" if codes else "⚠️ кодов нет", flush=True)
+print(f"✅ магазинов: {len(stores)}" if stores else "⚠️ магазины не распознаны", flush=True)
+print(f"✅ кодов: {len(codes)}" if codes else "⚠️ кодов нет", flush=True)
 
 with open("/opt/5ka_bot/probe_magnit.json", "w") as f:
-    json.dump({"quantity": [deref(data, i) for i in qs[:6]],
+    json.dump({"qty": [deref(data, i) for i in qs[:6]],
                "stores": [o for _, o in stores[:20]],
-               "codes": codes, "addresses": addrs[:30],
+               "codes": codes, "addrs": addrs[:30],
                "paths": paths[:40], "hosts": hosts[:30]}, f, ensure_ascii=False, indent=1)
 print("итог: probe_magnit.json", flush=True)
