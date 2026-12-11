@@ -1,8 +1,10 @@
-# scripts/probe_magnit.py v4.0 — парсим акционный каталог Магнита (SSR)
+# scripts/probe_magnit.py v5.0 — диагностика структуры промо-каталога Магнита
 import json, re, gzip, time, urllib.request, urllib.error
+from collections import Counter
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
+URL = "https://magnit.ru/promo-catalog/25-myaso-ptitsa-kolbasyi"
 
 
 def get(url):
@@ -18,11 +20,11 @@ def get(url):
         return r.status, raw.decode("utf-8", "ignore"), time.time() - t
 
 
-def payload(html):
+def load_payload(html):
     m = re.search(r'id="__NUXT_DATA__"[^>]*>(.*?)</script>', html, re.S)
     if m:
         try:
-            return json.loads(m.group(1))
+            return json.loads(m.group(1)), "__NUXT_DATA__"
         except Exception:
             pass
     best = None
@@ -33,95 +35,80 @@ def payload(html):
                 best = c
         except Exception:
             continue
-    return best
+    return best, "fallback"
 
 
-def resolve(data, i, depth=0):
-    if depth > 6 or not isinstance(i, int):
-        return i if not isinstance(i, int) else None
-    if i < 0 or i >= len(data):
-        return None
-    v = data[i]
+print("=== МАГНИТ: СТРУКТУРА ПРОМО-КАТАЛОГА v5.0 ===", flush=True)
+try:
+    st, html, dt = get(URL)
+    print(f"[{'OK ' if st == 200 else 'FAIL'}] HTTP {st} | {dt:.1f}s | {len(html)} симв", flush=True)
+except Exception as e:
+    print("[FAIL] скачивание:", str(e)[:150], flush=True)
+    raise SystemExit(1)
+
+data, src = load_payload(html)
+if not data:
+    print("[FAIL] payload не найден", flush=True)
+    raise SystemExit(1)
+print(f"[OK ] payload: {len(data)} элементов (источник {src})", flush=True)
+
+# 1. какие вообще есть объекты
+sigs = Counter()
+for v in data:
     if isinstance(v, dict):
-        return {k: resolve(data, x, depth + 1) for k, x in v.items()}
-    if isinstance(v, list):
-        return [resolve(data, x, depth + 1) for x in v[:4]]
-    return v
+        sigs[tuple(sorted(v.keys()))] += 1
+print(f"\n── СИГНАТУРЫ ОБЪЕКТОВ (топ-12 из {len(sigs)}) ──", flush=True)
+for keys, n in sigs.most_common(12):
+    print(f"  {n:>4}x  {','.join(keys)[:150]}", flush=True)
 
+# 2. объекты с ценой
+cands = [i for i, v in enumerate(data)
+         if isinstance(v, dict) and any("price" in k.lower() for k in v)]
+print(f"\n── ОБЪЕКТОВ С ЦЕНОЙ: {len(cands)} ──", flush=True)
 
-def num(x):
-    if isinstance(x, (int, float)):
-        return float(x)
-    if isinstance(x, dict):
-        for k in ("current", "value", "price", "amount"):
-            if isinstance(x.get(k), (int, float)):
-                return float(x[k])
-    return None
+# 3. разбор первых трёх по полям
+for i in cands[:3]:
+    raw = data[i]
+    print(f"\n=== объект index={i} ===", flush=True)
+    print("RAW:", json.dumps(raw, ensure_ascii=False)[:400], flush=True)
+    for k, ref in raw.items():
+        if isinstance(ref, int) and 0 <= ref < len(data):
+            val = data[ref]
+            t = type(val).__name__
+            print(f"  {k:<18} ref={ref:<6} -> {t:<5} {json.dumps(val, ensure_ascii=False)[:110]}", flush=True)
+        else:
+            print(f"  {k:<18} literal={ref}", flush=True)
 
+# 4. окно payload вокруг первого товара
+if cands:
+    i = cands[0]
+    lo, hi = max(0, i - 3), min(len(data), i + 45)
+    print(f"\n── ОКНО payload [{lo}:{hi}] ──", flush=True)
+    for j in range(lo, hi):
+        v = data[j]
+        print(f"  [{j}] {type(v).__name__:<5} {json.dumps(v, ensure_ascii=False)[:120]}", flush=True)
 
-URLS = [
-    "https://magnit.ru/promo-catalog/28-sneki-orehi",
-    "https://magnit.ru/promo-catalog/25-myaso-ptitsa-kolbasyi",
-]
+# 5. где лежат остатки и скидки
+stock_keys, disc_keys = Counter(), Counter()
+for v in data:
+    if isinstance(v, dict):
+        for k in v:
+            kl = k.lower()
+            if any(x in kl for x in ("stock", "quant", "remain", "avail")):
+                stock_keys[k] += 1
+            if any(x in kl for x in ("discount", "sale", "percent", "promo")):
+                disc_keys[k] += 1
+print("\n── ПОЛЯ ОСТАТКА ──", dict(stock_keys) or "НЕТ", flush=True)
+print("── ПОЛЯ СКИДКИ ──", dict(disc_keys) or "НЕТ", flush=True)
 
-print("=== МАГНИТ: АКЦИОННЫЙ КАТАЛОГ v4.0 ===", flush=True)
-allp = []
-
-for url in URLS:
-    print("\n── " + url.split("/")[-1] + " ──", flush=True)
-    try:
-        st, html, dt = get(url)
-        print(f"[{'OK ' if st == 200 else 'FAIL'}] HTTP {st} | {dt:.1f}s | {len(html)} симв", flush=True)
-    except Exception as e:
-        print("[FAIL] не скачалось:", str(e)[:120], flush=True)
-        continue
-    data = payload(html)
-    if not data:
-        print("[FAIL] payload не найден", flush=True)
-        continue
-    print(f"[OK ] payload: {len(data)} элементов", flush=True)
-
-    seen, prods = set(), []
-    for i, v in enumerate(data):
-        if isinstance(v, dict) and "id" in v and "title" in v and "price" in v:
-            p = resolve(data, i)
-            key = str(p.get("id"))
-            if key and key not in seen and len(key) >= 6:
-                seen.add(key)
-                prods.append(p)
-    print(f"[OK ] товаров: {len(prods)}", flush=True)
-
-    tc = [v for v in data if isinstance(v, dict) and "totalCount" in v]
-    if tc:
-        print("   totalCount:", [resolve(data, data.index(t)).get("totalCount") for t in tc[:2]], flush=True)
-
-    rows = []
-    for p in prods:
-        pr = num(p.get("price"))
-        old = num(p.get("oldPrice"))
-        if pr is None:
-            continue
-        pct = round((1 - pr / old) * 100) if old and old > pr else 0
-        rows.append((pct, pr, old, p.get("quantity"), str(p.get("title"))[:52], str(p.get("id"))))
-    rows.sort(reverse=True)
-    for pct, pr, old, q, name, plu in rows[:6]:
-        print(f"   −{pct:>3}% | {pr} (было {old}) | ост={q} | {plu} | {name}", flush=True)
-    deep = [r for r in rows if r[0] >= 40]
-    print(f"   ✅ со скидкой ≥40%: {len(deep)} из {len(rows)}", flush=True)
-    allp += rows
-    time.sleep(2.5)
-
-print("\n" + "=" * 50, flush=True)
-if allp:
-    print("✅✅ АКЦИОННЫЙ КАТАЛОГ МАГНИТА ПАРСИТСЯ БЕЗ БРАУЗЕРА", flush=True)
-    print(f"✅ всего товаров: {len(allp)}", flush=True)
-    print(f"✅ из них ≥40%: {len([r for r in allp if r[0] >= 40])}", flush=True)
-    print("✅ остаток (quantity) есть" if any(r[3] for r in allp) else "⚠️ quantity пустой", flush=True)
-    mx = max(r[1] for r in allp)
-    print("ℹ️ цены В КОПЕЙКАХ (делим на 100)" if mx > 2000 else "ℹ️ цены в рублях", flush=True)
-else:
-    print("❌ товары не распознаны — пришли вывод целиком", flush=True)
+# 6. числа-кандидаты в цены
+nums = [v for v in data if isinstance(v, (int, float)) and 100 <= v <= 500000]
+print(f"\n── ЧИСЕЛ 100..500000: {len(nums)}; примеры: {nums[:15]}", flush=True)
 
 with open("/opt/5ka_bot/probe_magnit.json", "w") as f:
-    json.dump(allp[:60], f, ensure_ascii=False, indent=1)
-print("итог: probe_magnit.json", flush=True)
+    json.dump({"url": URL, "count": len(data),
+               "signatures": [{"n": n, "keys": list(k)} for k, n in sigs.most_common(20)],
+               "price_objects": [data[i] for i in cands[:10]],
+               "window": data[max(0, cands[0] - 3):cands[0] + 45] if cands else []},
+              f, ensure_ascii=False, indent=1)
+print("\nитог сохранён: probe_magnit.json", flush=True)
