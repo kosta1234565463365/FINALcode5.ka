@@ -1,4 +1,4 @@
-# scripts/probe_magnit.py v11.0 — конфиг типов, заголовки, OFFLINE-режим, категории
+# scripts/probe_magnit.py v12.0 — категории с правильными типами, реестр с enum'ами
 import glob
 import gzip
 import json
@@ -21,26 +21,19 @@ for f in FILES:
     except Exception:
         pass
 
-print("=== OFFLINE-РЕЖИМ И РЕЕСТР v11.0 ===", flush=True)
+print("=== КАТЕГОРИИ И РЕЕСТР v12.0 ===", flush=True)
 print(f"чанков: {len(texts)}", flush=True)
 
-print("\n── 1. КОНФИГ ТИПОВ (offlineCatalogType / service / owner) ──", flush=True)
-for f, s in texts.items():
-    if "offlineCatalogType" in s and "OWNER_MAGNIT" in s:
-        i = s.find("offlineCatalogType")
-        print(f"== {os.path.basename(f)}", flush=True)
-        print(s[max(0, i - 1800):i + 1800].replace("\n", " "), flush=True)
-        break
-
-print("\n── 2. КАСТОМНЫЕ ЗАГОЛОВКИ x- ──", flush=True)
-hdrs = {}
-for f, s in texts.items():
-    for h in re.findall(r"[`\"'](x-[a-z0-9\-]{2,40})[`\"']", s):
-        hdrs.setdefault(h, os.path.basename(f))
-for h in sorted(hdrs):
-    print(f"   {h}   ← {hdrs[h]}", flush=True)
-
 CODE = "230999"
+TYPES = [
+    ("MM", "1", "express"),
+    ("MM_MINI", "13", "express"),
+    ("GM", "2", "dostavka"),
+    ("DG", "3", "cosmetic"),
+    ("ME", "6", "dostavka"),
+    ("MC", "9", "express"),
+    ("ZARYAD", "16", "express"),
+]
 
 
 def raw(method, path, body=None, query=None, extra=None):
@@ -80,53 +73,58 @@ def raw(method, path, body=None, query=None, extra=None):
 
 def brief(lbl, st, js, n=260):
     if isinstance(js, dict) and "message" in js and "code" in js:
-        print(f"{lbl:<34} [{st}] ERR {str(js['message'])[:n]}", flush=True)
+        print(f"{lbl:<40} [{st}] ERR {str(js['message'])[:n]}", flush=True)
         return None
     if not isinstance(js, dict):
-        print(f"{lbl:<34} [{st}] {str(js)[:120]}", flush=True)
+        print(f"{lbl:<40} [{st}] {str(js)[:120]}", flush=True)
         return None
-    items = []
-    for blk in js.get("stores") or []:
-        if isinstance(blk, dict):
-            items += [i for i in (blk.get("items") or []) if isinstance(i, dict)]
-    if not items:
-        items = [i for i in (js.get("items") or js.get("categories") or []) if isinstance(i, dict)]
-    print(f"{lbl:<34} [{st}] items={len(items)} ключи={sorted(js.keys())[:9]}", flush=True)
+    items = [i for i in (js.get("items") or js.get("categories") or []) if isinstance(i, dict)]
+    print(f"{lbl:<40} [{st}] items={len(items)} ключи={sorted(js.keys())[:9]}", flush=True)
+    if items:
+        print(f"   первый: {str(items[0])[:200]}", flush=True)
     return js
 
 
-print("\n── 3. V2/MULTISEARCH С deliveryType ──", flush=True)
-for dt in ["DELIVERY_TYPE_OFFLINE", "DELIVERY_TYPE_PICKUP", "DELIVERY_TYPE_DELIVERY"]:
-    for stype in ["STORE_TYPE_MM", "STORE_TYPE_ME"]:
-        b = {"term": "хлеб", "limit": 10, "deliveryType": dt,
-             "stores": [{"storeType": stype,
-                         "storeExternalIDs": [{"owner": "OWNER_MAGNIT", "storeCode": CODE}]}]}
-        st, js = raw("POST", "/v2/goods/multisearch", body=b)
-        brief(f"{dt[14:]}+{stype[11:]}", st, js)
-        time.sleep(1.3)
-
-print("\n── 4. КАТЕГОРИИ МАГАЗИНА ──", flush=True)
-for q in [None, {"storetype": "STORE_TYPE_MM"}, {"storetype": "MM", "catalogtype": "1"}]:
+print("\n── 1. КАТЕГОРИИ С ПРАВИЛЬНЫМИ ТИПАМИ ──", flush=True)
+for stype, cattype, svc in TYPES:
+    q = {"storetype": stype, "catalogtype": cattype}
     st, js = raw("GET", f"/v3/categories/store/{CODE}", query=q)
-    brief(f"categories q={list(q) if q else 'нет'}", st, js)
+    brief(f"{stype}/cat={cattype}/{svc}", st, js)
     time.sleep(1.2)
 
-print("\n── 5. РЕЕСТР С ЗАГОЛОВКАМИ РЕЖИМА ──", flush=True)
-cands = [
-    {"x-delivery-type": "DELIVERY_TYPE_OFFLINE"},
-    {"x-delivery-type": "DELIVERY_TYPE_OFFLINE", "x-store-code": CODE},
-    {"x-delivery-type": "DELIVERY_TYPE_OFFLINE", "x-store-code": CODE, "x-service": "core_mm"},
-]
-bodies = [
-    {"query": "Москва"},
-    {"cityFIASID": "0c5b2444-70a0-4932-980c-b4dc0d3f02b5"},
-    {"circle": {"center": {"latitude": 55.88, "longitude": 37.6}, "radius": 10000}},
-]
-for ex in cands:
-    for b in bodies:
-        st, js = raw("POST", "/v1/stores-facade/search", body=b, extra=ex)
-        brief(f"{list(ex)[-1]}|{list(b)[0]}", st, js, 150)
-        time.sleep(1.2)
+
+print("\n── 2. РЕЕСТР С ПОЛНЫМИ ЗАГОЛОВКАМИ ──", flush=True)
+for stype, cattype, svc in TYPES[:4]:
+    ex = {"x-delivery-type": "DELIVERY_TYPE_OFFLINE",
+          "x-store-code": CODE,
+          "x-service": svc}
+    for body in [{"query": "Москва"},
+                 {"cityFIASID": "0c5b2444-70a0-4932-980c-b4dc0d3f02b5"},
+                 {"circle": {"center": {"latitude": 55.88, "longitude": 37.6}, "radius": 10000}}]:
+        st, js = raw("POST", "/v1/stores-facade/search", body=body, extra=ex)
+        brief(f"{stype}/{svc}/{list(body)[0]}", st, js, 150)
+        time.sleep(1.1)
+
+
+print("\n── 3. РЕЕСТР С ТИПАМИ В ТЕЛЕ ──", flush=True)
+for stype, cattype, svc in TYPES[:3]:
+    for body in [{"query": "Москва", "storeTypes": [stype]},
+                 {"cityFIASID": "0c5b2444-70a0-4932-980c-b4dc0d3f02b5", "storeTypes": [stype]},
+                 {"circle": {"center": {"latitude": 55.88, "longitude": 37.6}, "radius": 10000},
+                  "deliveryType": "DELIVERY_TYPE_OFFLINE"}]:
+        st, js = raw("POST", "/v1/stores-facade/search", body=body)
+        brief(f"{stype}/{list(body.keys())}", st, js, 150)
+        time.sleep(1.1)
+
+
+print("\n── 4. ДРУГИЕ ЭНДПОИНТЫ ПРО МАГАЗИНЫ ──", flush=True)
+for path in [f"/v1/stores-facade/search/detail",
+             f"/v1/stores-facade/store",
+             f"/customer_addresses/v1/address_book"]:
+    st, js = raw("POST", path, body={"externalId": {"owner": "OWNER_MAGNIT", "storeCode": CODE}})
+    brief(path.split("/")[-1], st, js)
+    time.sleep(1.2)
+
 
 print("\n" + "=" * 54, flush=True)
-print("ищем: items>0 в multisearch OFFLINE, категории, 200 у реестра", flush=True)
+print("ищем: categories items>0, stores-facade 200", flush=True)
