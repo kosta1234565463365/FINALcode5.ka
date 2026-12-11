@@ -1,4 +1,4 @@
-# magnit_api.py v3.0 — клиент API Магнита: каталог + реестр webgate + сетка
+# magnit_api.py v3.1 — клиент API Магнита: реестр webgate + каталог с учётом типа
 from __future__ import annotations
 
 import gzip
@@ -15,7 +15,6 @@ WEBGATE = "https://magnit.ru/webgate"
 SITE = "https://magnit.ru"
 OWNER = "OWNER_MAGNIT"
 CATALOG_TYPE = "1"
-STORE_TYPE = "1"
 MAX_LIMIT = 50
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
@@ -26,20 +25,35 @@ ONLY_DISCOUNT = [{"id": "only_discount", "value": "true", "isEnabled": True}]
 SORTS = ("discount", "price", "popularity", "rating", "default")
 TYPES_V2 = ["MM", "GM", "DG", "MO", "ME", "MC", "DARKSTORE", "MM_MINI", "ZARYAD"]
 
-# соответствие storetype для /v3/categories/store/{code}
-STORE_TYPE_NUM = {"MM": 1, "MM_MINI": 13, "GM": 2, "DG": 3,
-                  "ME": 6, "MC": 9, "ZARYAD": 16, "MO": 5, "V1": 8}
+# числовой storetype для каталога и категорий
+STORE_TYPE_NUM = {"MM": "1", "GM": "2", "DG": "3", "MO": "5", "ME": "6",
+                  "V1": "8", "MC": "9", "MM_MINI": "13", "ZARYAD": "16",
+                  "DARKSTORE": "1"}
 
 
-def _headers() -> dict:
+def _st_num(store_type):
+    if store_type is None:
+        return "1"
+    s = str(store_type).strip().upper()
+    if s.isdigit():
+        return s
+    return STORE_TYPE_NUM.get(s, "1")
+
+
+def _headers():
     return {
-        "User-Agent": UA,
-        "Accept": "*/*",
-        "Accept-Encoding": "gzip",
-        "Accept-Language": "ru-RU,ru;q=0.9",
-        "Content-Type": "application/json",
-        "Origin": SITE,
-        "Referer": SITE + "/",
+        "User-Agent": UA, "Accept": "*/*", "Accept-Encoding": "gzip",
+        "Accept-Language": "ru-RU,ru;q=0.9", "Content-Type": "application/json",
+        "Origin": SITE, "Referer": SITE + "/",
+    }
+
+
+def _bff_headers(device_id="ad92c6a5-2ef5-4589-8d87-ae2f0cef3aa9"):
+    return {
+        "x-app-version": "2026.12.11-17.15", "x-client-name": "magnit",
+        "x-device-id": device_id, "x-device-platform": "Web",
+        "x-device-tag": "disabled", "x-magnit-bff": "1",
+        "x-platform-version": "Windows Firefox 158",
     }
 
 
@@ -55,6 +69,11 @@ def _unpack(b, enc):
             return zlib.decompress(b, w)
         except Exception:
             pass
+    try:
+        import brotli
+        return brotli.decompress(b)
+    except Exception:
+        pass
     return b
 
 
@@ -72,21 +91,14 @@ def _request(method, path, body=None, query=None, timeout=25, retries=3,
         try:
             req = urllib.request.Request(url, data=data, headers=hd, method=method)
             with urllib.request.urlopen(req, timeout=timeout) as r:
-                raw = r.read()
-                if (r.headers.get("Content-Encoding") or "").lower() == "gzip":
-                    raw = gzip.decompress(raw)
+                raw = _unpack(r.read(), r.headers.get("Content-Encoding"))
                 text = raw.decode("utf-8", "ignore")
                 try:
                     return r.status, json.loads(text)
                 except Exception:
                     return r.status, text
         except urllib.error.HTTPError as e:
-            raw = e.read()
-            try:
-                if (e.headers.get("Content-Encoding") or "").lower() == "gzip":
-                    raw = gzip.decompress(raw)
-            except Exception:
-                pass
+            raw = _unpack(e.read(), e.headers.get("Content-Encoding") if e.headers else None)
             txt = raw.decode("utf-8", "ignore")
             try:
                 payload = json.loads(txt)
@@ -110,23 +122,10 @@ def _pause():
     time.sleep(random.uniform(MIN_PAUSE, MAX_PAUSE))
 
 
-# ─────────────────────── РЕЕСТР МАГАЗИНОВ (WEBGATE) ───────────────────────
-
-def _bff_headers(device_id="probe-0001"):
-    return {
-        "x-app-version": "2026.12.11-17.15",
-        "x-client-name": "magnit",
-        "x-device-id": device_id,
-        "x-device-platform": "Web",
-        "x-device-tag": "disabled",
-        "x-magnit-bff": "1",
-        "x-platform-version": "Windows Firefox 158",
-    }
-
+# ─────────── РЕЕСТР ───────────
 
 def stores_in_box(lat_top, lon_left, lat_bottom, lon_right,
                   types=None, delivery=None, pagination=None, sorting=None):
-    """Запрос реестра магазинов через webgate. Возвращает список raw-записей."""
     f = {"geo": {"typeName": "box",
                  "leftTopPoint": {"latitude": lat_top, "longitude": lon_left},
                  "rightBottomPoint": {"latitude": lat_bottom, "longitude": lon_right}},
@@ -139,8 +138,7 @@ def stores_in_box(lat_top, lon_left, lat_bottom, lon_right,
     if sorting:
         body["sorting"] = sorting
     path = "/v1/stores-facade/search/detail" if (pagination or sorting) else "/v1/stores-facade/search"
-    st, js = _request("POST", path, body=body, base=WEBGATE,
-                      extra_headers=_bff_headers())
+    st, js = _request("POST", path, body=body, base=WEBGATE, extra_headers=_bff_headers())
     if st != 200 or not isinstance(js, dict):
         return [], 0
     data = js.get("data") or []
@@ -152,8 +150,7 @@ def stores_in_box(lat_top, lon_left, lat_bottom, lon_right,
     return [d for d in merged if isinstance(d, dict)], total
 
 
-def stores_grid(lat_min, lat_max, lon_min, lon_max, step=0.10, types=None):
-    """Обход города сеткой. Возвращает {storeCode: store_record}."""
+def stores_grid(lat_min, lat_max, lon_min, lon_max, step=0.10, types=None, verbose=False):
     found = {}
     step_lon = step * 1.6
     la = lat_min
@@ -162,33 +159,26 @@ def stores_grid(lat_min, lat_max, lon_min, lon_max, step=0.10, types=None):
         while lo < lon_max:
             lat_t = min(la + step, lat_max)
             lon_r = min(lo + step_lon, lon_max)
+            pg = {"offset": 0, "size": 50}
+            srt = {"sortBy": "SORT_BY_CITY", "sortType": "SORT_TYPE_ASC"}
             rows, total = stores_in_box(lat_t, lo, la, lon_r, types=types,
-                                         pagination={"offset": 0, "size": 50},
-                                         sorting={"sortBy": "SORT_BY_CITY",
-                                                  "sortType": "SORT_TYPE_ASC"})
+                                        pagination=pg, sorting=srt)
             for r in rows:
                 ex = r.get("externalId") or {}
-                if ex.get("owner") != OWNER:
-                    continue
-                code = ex.get("storeCode")
-                if code and code not in found:
-                    found[code] = r
-            # добор страниц
+                if ex.get("owner") == OWNER and ex.get("storeCode"):
+                    found.setdefault(ex["storeCode"], r)
             off = 50
-            while total and off < total and off < 500:
+            while total and off < total and off < 600:
                 rows2, _ = stores_in_box(lat_t, lo, la, lon_r, types=types,
-                                          pagination={"offset": off, "size": 50},
-                                          sorting={"sortBy": "SORT_BY_CITY",
-                                                   "sortType": "SORT_TYPE_ASC"})
+                                         pagination={"offset": off, "size": 50}, sorting=srt)
                 for r in rows2:
                     ex = r.get("externalId") or {}
-                    if ex.get("owner") != OWNER:
-                        continue
-                    code = ex.get("storeCode")
-                    if code and code not in found:
-                        found[code] = r
+                    if ex.get("owner") == OWNER and ex.get("storeCode"):
+                        found.setdefault(ex["storeCode"], r)
                 off += 50
                 time.sleep(1.1)
+            if verbose:
+                print(f"  {la:.2f},{lo:.2f} total={total} всего={len(found)}", flush=True)
             lo += step_lon
             _pause()
         la += step
@@ -196,26 +186,27 @@ def stores_grid(lat_min, lat_max, lon_min, lon_max, step=0.10, types=None):
 
 
 def normalize_store(code, raw):
-    """Сырая запись webgate → унифицированный dict под таблицу stores."""
     c = raw.get("coordinates") or {}
     return {
-        "chain": "magnit",
-        "store_code": code,
-        "name": "",
+        "chain": "magnit", "store_code": code,
         "address": raw.get("address") or "",
-        "lat": c.get("latitude"),
-        "lon": c.get("longitude"),
+        "lat": c.get("latitude"), "lon": c.get("longitude"),
         "city_fias": raw.get("cityFiasId"),
-        "store_type": raw.get("storeTypeV2") or raw.get("storeType"),
+        "store_type": raw.get("storeTypeV2") or raw.get("storeType") or "MM",
         "is_active": bool(raw.get("isActive")),
         "modes": raw.get("deliveryTypeList") or [],
     }
 
 
-# ─────────────────────── ЦЕНЫ И КАТАЛОГ ───────────────────────
+def store_card(code):
+    st, js = _request("POST", "/v1/stores-facade/store",
+                      body={"externalId": {"owner": OWNER, "storeCode": str(code)}})
+    if st != 200 or not isinstance(js, dict):
+        return None
+    return normalize_store(str(code), js)
+
 
 def stores_by_geo(lat, lon):
-    """Точки с доставкой. x=широта, y=долгота. Только магазины с delivery."""
     st, js = _request("GET", "/shops/v1/shop_by_point", query={"x": lat, "y": lon})
     if st != 200 or not isinstance(js, dict):
         return []
@@ -225,38 +216,17 @@ def stores_by_geo(lat, lon):
         if not code:
             continue
         c = s.get("coordinates") or {}
-        out.append({
-            "chain": "magnit", "store_code": code,
-            "name": s.get("name") or "",
-            "address": s.get("formatted_address") or "",
-            "lat": c.get("x"), "lon": c.get("y"),
-            "is_active": bool(s.get("active")),
-            "store_type": s.get("store_type"),
-            "delivery": bool(s.get("delivery")),
-        })
+        out.append({"chain": "magnit", "store_code": code,
+                    "name": s.get("name") or "",
+                    "address": s.get("formatted_address") or "",
+                    "lat": c.get("x"), "lon": c.get("y"),
+                    "is_active": bool(s.get("active")),
+                    "store_type": s.get("store_type"),
+                    "delivery": bool(s.get("delivery"))})
     return out
 
 
-def store_card(code):
-    st, js = _request("POST", "/v1/stores-facade/store",
-                      body={"externalId": {"owner": OWNER, "storeCode": str(code)}})
-    if st != 200 or not isinstance(js, dict):
-        return None
-    c = js.get("coordinates") or {}
-    ext = js.get("externalId") or {}
-    return {
-        "chain": "magnit",
-        "store_code": str(ext.get("storeCode") or code),
-        "address": js.get("address") or "",
-        "city_fias": js.get("cityFiasId"),
-        "lat": c.get("latitude"), "lon": c.get("longitude"),
-        "store_type": js.get("storeTypeV2") or js.get("storeType"),
-        "is_active": bool(js.get("isActive")),
-        "status": js.get("status"),
-        "modes": js.get("deliveryTypeList") or [],
-        "timetable": js.get("timetableList") or [],
-    }
-
+# ─────────── ТОВАРЫ ───────────
 
 def _norm_item(it, fallback_code=""):
     promo = it.get("promotion") or {}
@@ -270,18 +240,15 @@ def _norm_item(it, fallback_code=""):
     return {
         "chain": "magnit",
         "store_code": str(it.get("storeCode") or fallback_code),
-        "plu": plu,
-        "name": it.get("name") or "",
+        "plu": plu, "name": it.get("name") or "",
         "price": round(price / 100, 2) if isinstance(price, (int, float)) else None,
         "old_price": round(old / 100, 2) if isinstance(old, (int, float)) else None,
         "discount_pct": promo.get("discountPercent"),
         "is_promo": bool(promo.get("isPromotion")),
         "promo_end": promo.get("endDate"),
-        "stock": it.get("quantity"),
-        "low_stock": it.get("isLowStock"),
+        "stock": it.get("quantity"), "low_stock": it.get("isLowStock"),
         "is_weighted": bool(w.get("isWeighted")),
-        "unit_label": w.get("unitLabel"),
-        "shelf_label": w.get("shelfLabel"),
+        "unit_label": w.get("unitLabel"), "shelf_label": w.get("shelfLabel"),
         "badges": badges,
         "card_only": any("карте" in (b or "").lower() for b in badges),
         "url": f"{SITE}/product/{plu}-{seo}" if seo else f"{SITE}/product/{plu}",
@@ -289,15 +256,19 @@ def _norm_item(it, fallback_code=""):
     }
 
 
-def offers(term, codes, limit=MAX_LIMIT):
-    if not codes:
+def offers(term, stores, limit=MAX_LIMIT):
+    """stores: список кодов (тип MM) или список dict {store_code, store_type}."""
+    if not stores:
         return []
-    body = {
-        "catalogType": CATALOG_TYPE,
-        "stores": [{"storeCode": str(c), "storeType": STORE_TYPE} for c in codes],
-        "term": term,
-        "limit": max(1, min(int(limit), MAX_LIMIT)),
-    }
+    lst = []
+    for s in stores:
+        if isinstance(s, dict):
+            lst.append({"storeCode": str(s.get("store_code") or s.get("storeCode")),
+                        "storeType": _st_num(s.get("store_type") or s.get("storeType"))})
+        else:
+            lst.append({"storeCode": str(s), "storeType": "1"})
+    body = {"catalogType": CATALOG_TYPE, "stores": lst, "term": term,
+            "limit": max(1, min(int(limit), MAX_LIMIT))}
     st, js = _request("POST", "/v1/goods/multisearch", body=body)
     if st != 200 or not isinstance(js, dict):
         return []
@@ -311,14 +282,12 @@ def offers(term, codes, limit=MAX_LIMIT):
 
 
 def catalog(code, limit=MAX_LIMIT, offset=0, sort="discount", order="desc",
-            only_discount=True, term=None):
+            only_discount=True, term=None, store_type="MM"):
     body = {
         "pagination": {"limit": max(1, min(int(limit), MAX_LIMIT)), "offset": int(offset)},
         "sort": {"type": sort if sort in SORTS else "discount", "order": order},
-        "storeCode": str(code),
-        "catalogType": CATALOG_TYPE,
-        "storeType": STORE_TYPE,
-        "includeAdultGoods": True,
+        "storeCode": str(code), "catalogType": CATALOG_TYPE,
+        "storeType": _st_num(store_type), "includeAdultGoods": True,
     }
     if only_discount:
         body["filters"] = ONLY_DISCOUNT
@@ -332,10 +301,11 @@ def catalog(code, limit=MAX_LIMIT, offset=0, sort="discount", order="desc",
     return {"items": items, "pagination": js.get("pagination") or {}}
 
 
-def catalog_all(code, max_pages=10, only_discount=True, sort="discount"):
+def catalog_all(code, max_pages=10, only_discount=True, sort="discount", store_type="MM"):
     out, seen, offset = [], set(), 0
     for _ in range(max_pages):
-        res = catalog(code, offset=offset, sort=sort, only_discount=only_discount)
+        res = catalog(code, offset=offset, sort=sort,
+                      only_discount=only_discount, store_type=store_type)
         items = res["items"]
         if not items:
             break
@@ -351,59 +321,70 @@ def catalog_all(code, max_pages=10, only_discount=True, sort="discount"):
     return out
 
 
-def deep(code, min_pct=50, max_pages=6):
-    items = catalog_all(code, max_pages=max_pages, only_discount=True, sort="discount")
+def deep(code, min_pct=50, max_pages=6, store_type="MM"):
+    items = catalog_all(code, max_pages=max_pages, only_discount=True,
+                        sort="discount", store_type=store_type)
     res = [x for x in items if (x["discount_pct"] or 0) >= min_pct]
     return sorted(res, key=lambda x: x["discount_pct"] or 0, reverse=True)
 
 
-def product(plu, code):
+def product(plu, code, store_type="MM"):
     st, js = _request("GET", f"/v2/goods/{plu}/stores/{code}",
-                      query={"storetype": STORE_TYPE, "catalogtype": CATALOG_TYPE})
+                      query={"storetype": _st_num(store_type), "catalogtype": CATALOG_TYPE})
     if st != 200 or not isinstance(js, dict):
         return None
     return _norm_item(js, fallback_code=str(code))
 
 
 def categories(code, store_type="MM"):
-    """Категории магазина. store_type: MM/GM/DG/ME/MC/MM_MINI/ZARYAD/MO/V1."""
-    n = STORE_TYPE_NUM.get(store_type)
-    if not n:
-        return []
     st, js = _request("GET", f"/v3/categories/store/{code}",
-                      query={"storetype": n, "catalogtype": 1})
+                      query={"storetype": _st_num(store_type), "catalogtype": CATALOG_TYPE})
     if st != 200 or not isinstance(js, dict):
         return []
     return js.get("items") or []
 
 
 if __name__ == "__main__":
-    print("=== MAGNIT API v3.0 — САМОПРОВЕРКА ===", flush=True)
+    import os
+    print("=== MAGNIT API v3.1 — ТИПЫ МАГАЗИНОВ ===", flush=True)
+    p = "/tmp/msk_magnit.json"
+    if not os.path.exists(p):
+        raise SystemExit("нет /tmp/msk_magnit.json")
+    data = json.load(open(p))
+    by_type = {}
+    for code, raw in data.items():
+        t = raw.get("storeTypeV2") or "?"
+        by_type.setdefault(t, []).append(code)
+    print("типов:", {k: len(v) for k, v in by_type.items()}, flush=True)
 
-    print("\n[1] малая сетка 3×3 Краснодар", flush=True)
-    found = stores_grid(45.02, 45.08, 38.95, 39.02, step=0.03)
-    print(f"    магазинов: {len(found)}", flush=True)
-    codes = list(found)[:3]
-    for c in codes:
-        s = normalize_store(c, found[c])
-        print(f"    {c} | {s['store_type']} | {s['address'][:56]}", flush=True)
+    print("\n── каталог: свой тип vs MM ──", flush=True)
+    for t in ["MM", "DG", "MM_MINI", "ZARYAD", "MC", "DARKSTORE"]:
+        codes = by_type.get(t) or []
+        if not codes:
+            continue
+        c = codes[0]
+        a = catalog(c, store_type=t)["pagination"].get("totalCount")
+        _pause()
+        b = catalog(c, store_type="MM")["pagination"].get("totalCount")
+        mark = "✅" if (a or 0) > 0 else "❌"
+        print(f"  {mark} {t:<10} {c} | свой тип={a} | как MM={b}", flush=True)
+        _pause()
 
-    if not codes:
-        raise SystemExit("❌ магазинов нет")
+    print("\n── категории по типам ──", flush=True)
+    for t in ["MM", "DG", "MM_MINI"]:
+        codes = by_type.get(t) or []
+        if codes:
+            cats = categories(codes[0], store_type=t)
+            names = [x.get("name") for x in cats[:5] if isinstance(x, dict)]
+            print(f"  {t}: {len(cats)} категорий → {names}", flush=True)
+            _pause()
 
-    print("\n[2] поиск «хлеб» по 3 магазинам", flush=True)
-    items = offers("хлеб", codes, limit=20)
-    print(f"    позиций: {len(items)}", flush=True)
-    for it in items[:5]:
-        print(f"    {it['plu']} | {it['price']}₽ было {it['old_price']}₽ "
-              f"-{it['discount_pct']}% ост={it['stock']} | {it['name'][:34]}", flush=True)
-
-    print("\n[3] каталог магазина с пагинацией", flush=True)
-    res = catalog(codes[0])
-    pg = res["pagination"]
-    print(f"    всего акционных: {pg.get('totalCount')} | hasMore={pg.get('hasMore')}", flush=True)
-
+    print("\n── поиск по магазинам разных типов ──", flush=True)
+    mix = [{"store_code": by_type[t][0], "store_type": t}
+           for t in ["MM", "DG", "MM_MINI"] if by_type.get(t)]
+    items = offers("хлеб", mix, limit=10)
+    dist = {}
+    for x in items:
+        dist[x["store_code"]] = dist.get(x["store_code"], 0) + 1
+    print(f"  позиций={len(items)} по магазинам={dist}", flush=True)
     print("\n" + "=" * 46, flush=True)
-    print(("✅" if found else "❌") + f" реестр: {len(found)}", flush=True)
-    print(("✅" if items else "❌") + f" цены: {len(items)}", flush=True)
-    print(("✅" if pg.get("totalCount") else "❌") + " каталог", flush=True)
