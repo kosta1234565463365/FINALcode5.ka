@@ -1,15 +1,15 @@
-# scripts/probe_magnit.py v1.0 — проба Магнита без браузера
-import json, time, uuid, urllib.request, urllib.error
+# scripts/probe_magnit.py v2.0 — ищем настоящий API Магнита
+import json, re, time, uuid, urllib.request, urllib.error
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
 DEV = str(uuid.uuid4())
-GW = "https://web-gateway.middle-api.magnit.ru"
 RES = []
 
 
 def req(url, body=None, hdr=None):
-    h = {"User-Agent": UA, "Accept": "application/json, text/plain, */*"}
+    h = {"User-Agent": UA, "Accept": "*/*", "Accept-Encoding": "identity",
+         "Accept-Language": "ru-RU,ru;q=0.9"}
     if hdr:
         h.update(hdr)
     data = None
@@ -39,86 +39,60 @@ def show(tag, s, body, dt):
     return s == 200
 
 
-def items(d):
-    if isinstance(d, list):
-        return d
-    if isinstance(d, dict):
-        for k in ("goods", "items", "products", "data", "result", "stores"):
-            v = d.get(k)
-            if isinstance(v, list) and v:
-                return v
-            if isinstance(v, dict):
-                r = items(v)
-                if r:
-                    return r
-    return []
-
-
-def analyze(body):
-    try:
-        d = json.loads(body)
-    except Exception:
-        print("   не JSON:", body[:150].replace("\n", " "), flush=True)
-        return None
-    it = items(d)
-    if not it:
-        print("   ключи:", list(d)[:10] if isinstance(d, dict) else type(d), flush=True)
-        print("   тело:", body[:200].replace("\n", " "), flush=True)
-        return None
-    p = it[0]
-    print(f"   записей: {len(it)}", flush=True)
-    print("   поля:", list(p)[:16], flush=True)
-    price = [k for k in p if any(x in k.lower() for x in ("price", "cost"))]
-    stock = [k for k in p if any(x in k.lower() for x in ("stock", "quant", "remain", "avail", "balance"))]
-    print("   ЦЕНЫ:", {k: p[k] for k in price[:5]} or "НЕТ", flush=True)
-    print("   ОСТАТОК:", {k: p[k] for k in stock[:5]} or "НЕТ", flush=True)
-    return {"n": len(it), "price": bool(price), "stock": bool(stock)}
-
-
-H = {"x-app-version": "0.1.0", "x-client-name": "magnit",
-     "x-device-id": DEV, "x-device-platform": "Web", "x-device-tag": "disabled"}
-
-
-def body(size, disc):
+def goods_body(size=36, disc=True):
     return {"categoryIDs": [], "onlyDiscount": disc,
             "pagination": {"number": 1, "size": size},
             "shopType": "1", "sortBy": "popularity", "storeCodes": ["303857"]}
 
 
-print("=== ПРОБА МАГНИТА (plain HTTP, без браузера) ===", flush=True)
+H = {"x-app-version": "0.1.0", "x-client-name": "magnit",
+     "x-device-id": DEV, "x-device-platform": "Web", "x-device-tag": "disabled",
+     "Origin": "https://magnit.ru", "Referer": "https://magnit.ru/"}
 
+print("=== ПРОБА МАГНИТА v2.0 ===", flush=True)
+
+# 1. главная — вытаскиваем реальные адреса API
 s, b, dt = req("https://magnit.ru/")
-show("сайт magnit.ru", s, b, dt)
-time.sleep(2.5)
+if show("главная magnit.ru", s, b, dt):
+    hosts = sorted(set(re.findall(r"https?://([a-zA-Z0-9._-]+\.[a-z]{2,})", b)))
+    print("   ХОСТЫ В HTML:", hosts[:25], flush=True)
+    paths = sorted(set(re.findall(r"[\"'](/(?:api|gateway|middle|web)[^\"']{0,70})", b)))
+    print("   API-ПУТИ:", paths[:20], flush=True)
+    keys = sorted(set(re.findall(r"[\"']([a-zA-Z0-9_.-]*(?:apiUrl|apiBase|API_URL|gateway)[a-zA-Z0-9_.-]*)[\"']\s*:\s*[\"']([^\"']{5,90})", b)))
+    print("   КЛЮЧИ API:", keys[:10], flush=True)
+    nxt = re.findall(r"/_next/static/[a-zA-Z0-9_-]+/_buildManifest\.js", b)
+    print("   NEXT:", nxt[:2] or "нет", flush=True)
+time.sleep(2)
 
-for size, disc in ((100, True), (200, True), (100, False)):
-    s, b, dt = req(GW + "/v3/goods", body(size, disc), H)
-    if show(f"goods size={size} onlyDiscount={disc}", s, b, dt):
-        r = analyze(b)
-        if r:
-            RES[-1].update(r)
+# 2. главный подозреваемый — middle-api
+API = "https://middle-api.magnit.ru"
+for path in ("/v3/goods", "/v2/goods", "/v1/goods"):
+    s, b, dt = req(API + path, goods_body(), H)
+    if show("POST " + API + path, s, b, dt):
+        print("   ТЕЛО:", b[:400].replace("\n", " "), flush=True)
+        break
     else:
-        print("   тело:", b[:180].replace("\n", " "), flush=True)
-    time.sleep(2.5)
+        print("   ответ:", b[:180].replace("\n", " "), flush=True)
+    time.sleep(2)
 
-for u in (GW + "/v1/stores", "https://magnit.ru/api/v1/stores"):
-    s, b, dt = req(u)
-    if show("справочник " + u.split("//")[1][:40], s, b, dt):
-        analyze(b)
-    time.sleep(2.5)
+# 3. справочник магазинов
+for path in ("/v1/stores", "/v3/stores", "/v1/shops", "/v1/cities"):
+    s, b, dt = req(API + path, None, H)
+    if show("GET " + API + path, s, b, dt):
+        print("   ТЕЛО:", b[:400].replace("\n", " "), flush=True)
+        break
+    time.sleep(1.5)
+
+# 4. альтернативные хосты
+for host in ("https://dostavka.magnit.ru", "https://eda.magnit.ru"):
+    s, b, dt = req(host + "/")
+    show("живость " + host, s, b, dt)
+    time.sleep(1.5)
 
 print("=" * 46, flush=True)
-g = [r for r in RES if r["tag"].startswith("goods") and r["status"] == 200]
-if g:
-    print("✅✅ МАГНИТ ОТВЕЧАЕТ БЕЗ БРАУЗЕРА", flush=True)
-    print("✅ остаток есть" if any(r.get("stock") for r in g) else "⚠️ остатка в ответе НЕТ", flush=True)
-    print("✅ цены есть" if any(r.get("price") for r in g) else "⚠️ цен в ответе НЕТ", flush=True)
-else:
-    print("❌ goods не ответил 200 — пришли вывод целиком", flush=True)
-
-st = [r for r in RES if r["tag"].startswith("справочник") and r["status"] == 200]
-print("✅ справочник найден" if st else "⚠️ справочник этими путями не найден — ищем дальше", flush=True)
+ok = [r for r in RES if r["status"] == 200 and "goods" in r["tag"]]
+print("✅✅ API МАГНИТА НАЙДЕН" if ok else "❌ goods не ответил — смотри ХОСТЫ и API-ПУТИ выше", flush=True)
 
 with open("/opt/5ka_bot/probe_magnit.json", "w") as f:
     json.dump(RES, f, ensure_ascii=False, indent=1)
-print("итог сохранён: probe_magnit.json", flush=True)
+print("итог: probe_magnit.json", flush=True)
