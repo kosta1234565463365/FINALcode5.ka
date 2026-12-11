@@ -1,10 +1,10 @@
-# scripts/probe_magnit.py v5.1 — структура промо-каталога Магнита
+# scripts/probe_magnit.py v6.0 — парсим акции Магнита + пагинация + остатки
 import json, re, gzip, time, urllib.request
-from collections import Counter
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
-URL = "https://magnit.ru/promo-catalog/25-myaso-ptitsa-kolbasyi"
+BASE = "https://magnit.ru"
+URL = BASE + "/promo-catalog/25-myaso-ptitsa-kolbasyi"
 
 
 def get(url):
@@ -24,7 +24,7 @@ def payload(html):
     m = re.search(r'id="__NUXT_DATA__"[^>]*>(.*?)</script>', html, re.S)
     if m:
         try:
-            return json.loads(m.group(1)), "NUXT_DATA"
+            return json.loads(m.group(1))
         except Exception:
             pass
     best = None
@@ -35,79 +35,143 @@ def payload(html):
                 best = c
         except Exception:
             continue
-    return best, "fallback"
+    return best
 
 
-def j(v, n=110):
+def deref(data, i, depth=0):
+    if depth > 6:
+        return None
+    if not isinstance(i, int):
+        return i
+    if i < 0 or i >= len(data):
+        return None
+    v = data[i]
+    if isinstance(v, dict):
+        return {k: deref(data, x, depth + 1) for k, x in v.items()}
+    if isinstance(v, list):
+        return [deref(data, x, depth + 1) for x in v[:20]]
+    return v
+
+
+def money(s):
+    if not isinstance(s, str):
+        return None
+    s = s.replace("\xa0", "").replace(" ", "").replace(",", ".")
     try:
-        return json.dumps(v, ensure_ascii=False)[:n]
+        return float(s)
     except Exception:
-        return str(v)[:n]
+        return None
 
 
-print("=== МАГНИТ: СТРУКТУРА v5.1 ===", flush=True)
+def percent(s):
+    if not isinstance(s, str):
+        return None
+    m = re.search(r"(\d+)", s)
+    return int(m.group(1)) if m else None
+
+
+def plu_of(img):
+    if not isinstance(img, str):
+        return ""
+    m = re.search(r"/(\d{6,13})", img.rsplit("/", 1)[-1])
+    return m.group(1) if m else ""
+
+
+def parse(html):
+    data = payload(html)
+    if not data:
+        return None, None, []
+    gi = None
+    for i, v in enumerate(data):
+        if isinstance(v, dict) and "goods" in v and "pagination" in v:
+            gi = i
+            break
+    if gi is None:
+        return data, None, []
+    g = deref(data, gi)
+    items = g.get("goods") or []
+    pag = g.get("pagination")
+    out = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        out.append({
+            "promo_id": it.get("id"),
+            "plu": plu_of(it.get("image")),
+            "name": it.get("title"),
+            "price": money(it.get("price")),
+            "old": money(it.get("oldPrice")),
+            "pct": percent(it.get("salePercent")),
+            "type": it.get("promoType"),
+            "badge": it.get("badge"),
+            "from": it.get("startDate"),
+            "to": it.get("endDate"),
+            "link": it.get("link"),
+        })
+    return data, pag, out
+
+
+print("=== МАГНИТ: АКЦИИ v6.0 ===", flush=True)
+st, html, dt = get(URL)
+print(f"[{'OK ' if st == 200 else 'FAIL'}] стр.1 | HTTP {st} | {dt:.1f}s | {len(html)} симв", flush=True)
+data, pag, items = parse(html)
+print("ПАГИНАЦИЯ:", json.dumps(pag, ensure_ascii=False) if pag else "нет", flush=True)
+print(f"ТОВАРОВ НА СТРАНИЦЕ: {len(items)}", flush=True)
+
+for it in items[:8]:
+    p = f"{it['price']}₽" if it["price"] else "—"
+    o = f"{it['old']}₽" if it["old"] else "—"
+    pc = f"-{it['pct']}%" if it["pct"] else "—"
+    print(f"  PLU {it['plu'] or '?':<11} {pc:>5} {p:>10} (было {o:>10}) тип={it['type']} до {it['to']} | {str(it['name'])[:44]}", flush=True)
+
+deep = [x for x in items if x["pct"] and x["pct"] >= 40]
+print(f"СО СКИДКОЙ >=40%: {len(deep)} из {len(items)}", flush=True)
+time.sleep(2.5)
+
+# пагинация
+print("\n── ПРОБА СТРАНИЦЫ 2 ──", flush=True)
 try:
-    st, html, dt = get(URL)
-    print(f"[{'OK ' if st == 200 else 'FAIL'}] HTTP {st} | {dt:.1f}s | {len(html)} симв", flush=True)
+    st2, h2, dt2 = get(URL + "?page=2")
+    _, pag2, it2 = parse(h2)
+    ids1 = {x["promo_id"] for x in items}
+    ids2 = {x["promo_id"] for x in it2}
+    print(f"[{'OK ' if st2 == 200 else 'FAIL'}] HTTP {st2} | товаров {len(it2)} | новых {len(ids2 - ids1)}", flush=True)
+    print("ПАГИНАЦИЯ 2:", json.dumps(pag2, ensure_ascii=False) if pag2 else "нет", flush=True)
 except Exception as e:
-    print("[FAIL] скачивание:", str(e)[:150], flush=True)
-    raise SystemExit(1)
+    print("FAIL:", str(e)[:120], flush=True)
+time.sleep(2.5)
 
-data, src = payload(html)
-if not data:
-    print("[FAIL] payload не найден", flush=True)
-    raise SystemExit(1)
-print(f"[OK ] payload: {len(data)} элементов ({src})", flush=True)
+# ищем остатки на странице товара
+link = next((x["link"] for x in items if x["link"]), None)
+if link:
+    print("\n── СТРАНИЦА ТОВАРА (ищем остаток) ──", flush=True)
+    try:
+        st3, h3, dt3 = get(BASE + link)
+        print(f"[{'OK ' if st3 == 200 else 'FAIL'}] HTTP {st3} | {len(h3)} симв", flush=True)
+        d3 = payload(h3)
+        if d3:
+            keys = set()
+            for v in d3:
+                if isinstance(v, dict):
+                    for k in v:
+                        kl = k.lower()
+                        if any(x in kl for x in ("stock", "quant", "remain", "avail", "balance", "shop", "store")):
+                            keys.add(k)
+            print("ПОЛЯ ОСТАТКА/МАГАЗИНА:", sorted(keys) or "НЕТ", flush=True)
+            nums = [v for v in d3 if isinstance(v, str) and re.fullmatch(r"\d{6}", v)]
+            print("КОДЫ МАГАЗИНОВ (6 цифр):", sorted(set(nums))[:10] or "нет", flush=True)
+    except Exception as e:
+        print("FAIL:", str(e)[:120], flush=True)
 
-sigs = Counter()
-for v in data:
-    if isinstance(v, dict):
-        sigs[tuple(sorted(v.keys()))] += 1
-print(f"\n── СИГНАТУРЫ (топ-12 из {len(sigs)}) ──", flush=True)
-for keys, n in sigs.most_common(12):
-    print(f"  {n:>4}x  {','.join(keys)[:140]}", flush=True)
-
-cands = [i for i, v in enumerate(data)
-         if isinstance(v, dict) and any("price" in k.lower() for k in v)]
-print(f"\n── ОБЪЕКТОВ С ЦЕНОЙ: {len(cands)} ──", flush=True)
-
-for i in cands[:3]:
-    raw = data[i]
-    print(f"\n=== index={i} ===", flush=True)
-    print("RAW:", j(raw, 380), flush=True)
-    for k, ref in raw.items():
-        if isinstance(ref, int) and 0 <= ref < len(data):
-            val = data[ref]
-            print(f"  {k:<16} ref={ref:<6} {type(val).__name__:<5} {j(val)}", flush=True)
-        else:
-            print(f"  {k:<16} literal={ref}", flush=True)
-
-if cands:
-    i = cands[0]
-    lo, hi = max(0, i - 2), min(len(data), i + 42)
-    print(f"\n── ОКНО [{lo}:{hi}] ──", flush=True)
-    for k in range(lo, hi):
-        print(f"  [{k}] {type(data[k]).__name__:<5} {j(data[k], 115)}", flush=True)
-
-sk, dk = Counter(), Counter()
-for v in data:
-    if isinstance(v, dict):
-        for k in v:
-            kl = k.lower()
-            if any(x in kl for x in ("stock", "quant", "remain", "avail")):
-                sk[k] += 1
-            if any(x in kl for x in ("discount", "sale", "percent", "promo")):
-                dk[k] += 1
-print("\n── ПОЛЯ ОСТАТКА ──", dict(sk) or "НЕТ", flush=True)
-print("── ПОЛЯ СКИДКИ ──", dict(dk) or "НЕТ", flush=True)
-
-nums = [v for v in data if isinstance(v, (int, float)) and 100 <= v <= 500000]
-print(f"\n── ЧИСЕЛ 100..500000: {len(nums)}; примеры: {nums[:15]}", flush=True)
+print("\n" + "=" * 46, flush=True)
+if items:
+    print("✅✅ АКЦИИ МАГНИТА ПАРСЯТСЯ БЕЗ БРАУЗЕРА", flush=True)
+    print(f"✅ товаров: {len(items)} | с ценой: {len([x for x in items if x['price']])} | >=40%: {len(deep)}", flush=True)
+    print("✅ PLU из картинок" if any(x["plu"] for x in items) else "⚠️ PLU не извлёкся", flush=True)
+    print("✅ даты акций есть" if any(x["to"] for x in items) else "⚠️ дат нет", flush=True)
+else:
+    print("❌ товары не распознаны — пришли вывод", flush=True)
 
 with open("/opt/5ka_bot/probe_magnit.json", "w") as f:
-    json.dump({"url": URL, "n": len(data),
-               "sigs": [{"n": n, "keys": list(k)} for k, n in sigs.most_common(20)],
-               "objs": [data[i] for i in cands[:10]],
-               "window": data[max(0, cands[0] - 2):cands[0] + 42] if cands else []},
-              f, ensure_ascii=False, indent=1)
-print("\nитог: probe_magnit.json", flush=True)
+    json.dump({"pagination": pag, "items": items}, f, ensure_ascii=False, indent=1)
+print("итог: probe_magnit.json", flush=True)
