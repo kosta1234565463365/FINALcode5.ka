@@ -17,8 +17,7 @@
   --txt:#F8F0E7;--dim:#BCA8CB;--mute:#8B7799;
   --lime:#B8FF3C;--lime2:#8FE000;--limeInk:#152300;
   --crimson:#FF2D55;--amber:#FFC53D;--amberInk:#2E1F00;--cyan:#35E0F0;--cyanInk:#04262B;
-  --magenta:#FF3D9E;--violet:#9B6BFF;--ok:#34D399;
-  --x5:#34D399;--mg:#FF2D55;
+  --magenta:#FF3D9E;--violet:#9B6BFF;--ok:#34D399;--x5:#34D399;--mg:#FF2D55;
   --rl:22px;--rxl:30px;--tabh:66px;--sh:0 18px 44px -18px rgba(0,0,0,.85);
   --spring:cubic-bezier(.22,1.2,.36,1);--vh:100dvh;
 }
@@ -111,7 +110,7 @@ nav{flex:0 0 auto;z-index:30;display:flex;padding:6px 6px calc(env(safe-area-ins
 .empty em{font-style:normal;font-size:44px;display:block;margin-bottom:10px}
 .empty b{display:block;color:var(--dim);font-size:14.5px;margin-bottom:5px}
 .hint{font-size:11px;color:var(--mute);line-height:1.5;margin-top:8px}
-.banner{display:flex;gap:10px;align-items:center;padding:11px 13px;border-radius:16px;margin-bottom:11px;font-size:12px;line-height:1.4}
+.banner{display:flex;gap:10px;align-items:flex-start;padding:11px 13px;border-radius:16px;margin-bottom:11px;font-size:12px;line-height:1.4}
 .banner.warn{background:rgba(255,197,61,.1);border:1px solid rgba(255,197,61,.3);color:#FFE0A3}
 .banner.err{background:rgba(255,45,85,.1);border:1px solid rgba(255,45,85,.32);color:#FFC2CE}
 .banner em{font-style:normal;font-size:19px;flex:0 0 auto}
@@ -169,7 +168,7 @@ nav{flex:0 0 auto;z-index:30;display:flex;padding:6px 6px calc(env(safe-area-ins
 .bulkbar{position:sticky;bottom:0;z-index:12;display:flex;align-items:center;gap:8px;padding:10px 12px;margin:10px -14px 0;
   background:linear-gradient(0deg,var(--ink-800),rgba(36,21,49,.94));border-top:1px solid var(--line2);backdrop-filter:blur(12px)}
 .bulkbar b{font-family:Unbounded,sans-serif;font-size:13px}
-.sk{border-radius:var(--rl);height:98px;background:linear-gradient(100deg,var(--ink-800) 30%,var(--ink-600) 50%,var(--ink-800) 70%);background-size:220% 100%;animation:shim 1.3s linear infinite;border:1px solid var(--line)}
+.sk{border-radius:var(--rl);height:98px;margin-bottom:10px;background:linear-gradient(100deg,var(--ink-800) 30%,var(--ink-600) 50%,var(--ink-800) 70%);background-size:220% 100%;animation:shim 1.3s linear infinite;border:1px solid var(--line)}
 @keyframes shim{to{background-position:-220% 0}}
 .mapwrap{position:relative;border-radius:var(--rl);overflow:hidden;border:1px solid var(--line2);height:300px;background:var(--ink-800)}
 #map{position:absolute;inset:0}
@@ -260,6 +259,9 @@ select{flex:1;min-width:0;padding:9px 11px;border-radius:12px;background:var(--i
 .refbox code{flex:1;min-width:0;font-size:11px;color:var(--cyan);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,monospace}
 textarea{width:100%;min-height:88px;padding:11px;border-radius:14px;background:var(--ink-800);border:1px solid var(--line2);outline:none;resize:vertical;font-size:13.5px}
 textarea:focus{border-color:var(--cyan)}
+.scanrow{display:flex;align-items:center;gap:10px;padding:10px;border-radius:14px;background:var(--ink-800);border:1px solid var(--line)}
+.scanrow.best{border-color:rgba(184,255,60,.45);background:linear-gradient(140deg,rgba(184,255,60,.09),var(--ink-800))}
+.scanrow .sp{font-family:Unbounded,sans-serif;font-size:15px;font-weight:800;color:var(--lime);flex:0 0 auto}
 #scrim{position:fixed;inset:0;z-index:60;background:rgba(6,3,9,.72);backdrop-filter:blur(7px);opacity:0;pointer-events:none;transition:opacity .3s}
 #scrim.on{opacity:1;pointer-events:auto}
 #drawer{position:fixed;left:0;right:0;bottom:0;z-index:61;max-width:560px;margin:0 auto;max-height:90vh;display:flex;flex-direction:column;
@@ -290,9 +292,6 @@ textarea:focus{border-color:var(--cyan)}
 .hist .hh{display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--mute);font-weight:700;margin-bottom:8px}
 .hist svg{display:block;width:100%;height:76px}
 .dacts{display:grid;gap:8px;margin-top:14px}
-.scanrow{display:flex;align-items:center;gap:10px;padding:10px;border-radius:14px;background:var(--ink-800);border:1px solid var(--line)}
-.scanrow.best{border-color:rgba(184,255,60,.45);background:linear-gradient(140deg,rgba(184,255,60,.09),var(--ink-800))}
-.scanrow .sp{font-family:Unbounded,sans-serif;font-size:15px;font-weight:800;color:var(--lime);flex:0 0 auto}
 #sheet{position:fixed;left:0;right:0;bottom:0;z-index:62;max-width:560px;margin:0 auto;padding:16px 16px calc(env(safe-area-inset-bottom) + 16px);
   border-radius:var(--rxl) var(--rxl) 0 0;background:linear-gradient(178deg,var(--ink-600),var(--ink-850));border:1px solid var(--line2);border-bottom:0;
   box-shadow:0 -22px 60px -18px #000;transform:translateY(102%);transition:transform .4s var(--spring);pointer-events:none;max-height:86vh;overflow-y:auto}
@@ -362,37 +361,44 @@ textarea:focus{border-color:var(--cyan)}
 <div id="toasts"></div>
 <script>
 "use strict";
+/* ═══ Telegram ═══ */
 const TG=(window.Telegram&&window.Telegram.WebApp)||null;
-try{if(TG){TG.ready();TG.expand();TG.setHeaderColor&&TG.setHeaderColor('#0D0712');TG.setBackgroundColor&&TG.setBackgroundColor('#0D0712');TG.disableVerticalSwipes&&TG.disableVerticalSwipes();}}catch(e){}
+try{if(TG){TG.ready();TG.expand();TG.setHeaderColor&&TG.setHeaderColor('#0D0712');TG.setBackgroundColor&&TG.setBackgroundColor('#0D0712');TG.disableVerticalSwipes&&TG.disableVerticalSwipes()}}catch(e){}
 const hap=t=>{try{TG&&TG.HapticFeedback&&TG.HapticFeedback.impactOccurred(t||'light')}catch(e){}};
 const hapN=t=>{try{TG&&TG.HapticFeedback&&TG.HapticFeedback.notificationOccurred(t||'success')}catch(e){}};
 function fitVH(){document.documentElement.style.setProperty('--vh',(TG&&TG.viewportStableHeight)?TG.viewportStableHeight+'px':'100dvh')}
 fitVH();addEventListener('resize',fitVH);try{TG&&TG.onEvent('viewportChanged',fitVH)}catch(e){}
 
+/* ═══ Звук ═══ */
 const Snd={on:true,ctx:null,
   init(){if(!this.ctx){try{this.ctx=new (window.AudioContext||window.webkitAudioContext)()}catch(e){}}},
   play(k){if(!this.on)return;this.init();const c=this.ctx;if(!c)return;if(c.state==='suspended')c.resume().catch(()=>{});
-    const P={tap:[[760,.035,'sine',.05]],add:[[620,.05,'sine',.06],[940,.07,'sine',.05]],del:[[420,.05,'triangle',.05],[240,.09,'triangle',.04]],
-      coin:[[1180,.04,'triangle',.055],[1560,.09,'triangle',.045]],err:[[180,.13,'square',.04]],tick:[[1020,.022,'sine',.03]]}[k]||[[700,.03,'sine',.04]];
-    let t=c.currentTime;P.forEach(([f,d,ty,g])=>{const o=c.createOscillator(),v=c.createGain();o.type=ty;o.frequency.setValueAtTime(f,t);
+    const P={tap:[[760,.035,'sine',.05]],add:[[620,.05,'sine',.06],[940,.07,'sine',.05]],
+      del:[[420,.05,'triangle',.05],[240,.09,'triangle',.04]],coin:[[1180,.04,'triangle',.055],[1560,.09,'triangle',.045]],
+      err:[[180,.13,'square',.04]],tick:[[1020,.022,'sine',.03]]}[k]||[[700,.03,'sine',.04]];
+    let t=c.currentTime;
+    P.forEach(([f,d,ty,g])=>{const o=c.createOscillator(),v=c.createGain();o.type=ty;o.frequency.setValueAtTime(f,t);
       o.connect(v);v.connect(c.destination);v.gain.setValueAtTime(0,t);v.gain.linearRampToValueAtTime(g,t+.008);
       v.gain.exponentialRampToValueAtTime(.0001,t+d);o.start(t);o.stop(t+d+.02);t+=d*.62})}};
 addEventListener('pointerdown',()=>Snd.init(),{once:true});
 
-const CATS=[["🥨","Снеки и чипсы"],["🥖","Хлеб и выпечка"],["🥤","Вода и напитки"],["🍫","Сладости"],["🍱","Готовая еда"],
-["🥟","Замороженные продукты"],["🥛","Молочные продукты, яйца"],["🍏","Овощи, фрукты, орехи"],["🍝","Бакалея"],
-["🥩","Мясо, птица, колбасы"],["🐟","Рыба и морепродукты"],["🥑","Здоровый выбор"],["🧸","Детские товары"],
-["🧼","Бытовая химия, уборка"],["💄","Красота, гигиена, аптека"],["🐾","Для животных"],["🏡","Кухня, дом, дача"],["🌿","Сезонные и прочие"]];
-const CATG=['#FF7A3D,#FFC53D','#C98A3D,#FFD79B','#35E0F0,#5AA8FF','#8E2A5E,#FF3D9E','#FF6B3D,#FFC53D','#5AA8FF,#35E0F0',
-'#7FB2FF,#DCE9FF','#34D399,#B8FF3C','#C98A3D,#E8C46B','#FF2D55,#FF7A3D','#35E0F0,#34D399','#8FE000,#34D399',
-'#FF3D9E,#FFC53D','#5AA8FF,#9B6BFF','#FF3D9E,#9B6BFF','#8B7799,#C4A6FF','#C98A3D,#8FE000','#9B6BFF,#35E0F0'];
+/* ═══ Константы ═══ */
+const CATS=[["🥨","Снеки и чипсы"],["🥖","Хлеб и выпечка"],["🥤","Вода и напитки"],["🍫","Сладости"],
+["🍱","Готовая еда"],["🥟","Замороженные продукты"],["🥛","Молочные продукты, яйца"],["🍏","Овощи, фрукты, орехи"],
+["🍝","Бакалея"],["🥩","Мясо, птица, колбасы"],["🐟","Рыба и морепродукты"],["🥑","Здоровый выбор"],
+["🧸","Детские товары"],["🧼","Бытовая химия, уборка"],["💄","Красота, гигиена, аптека"],["🐾","Для животных"],
+["🏡","Кухня, дом, дача"],["🌿","Сезонные и прочие"]];
+const CATG=['#FF7A3D,#FFC53D','#C98A3D,#FFD79B','#35E0F0,#5AA8FF','#8E2A5E,#FF3D9E','#FF6B3D,#FFC53D',
+'#5AA8FF,#35E0F0','#7FB2FF,#DCE9FF','#34D399,#B8FF3C','#C98A3D,#E8C46B','#FF2D55,#FF7A3D','#35E0F0,#34D399',
+'#8FE000,#34D399','#FF3D9E,#FFC53D','#5AA8FF,#9B6BFF','#FF3D9E,#9B6BFF','#8B7799,#C4A6FF','#C98A3D,#8FE000','#9B6BFF,#35E0F0'];
 const CH={x5:{n:'Пятёрочка',c:'#34D399',g:'linear-gradient(140deg,#34D399,#9B6BFF)',s:'5'},
           mg:{n:'Магнит',c:'#FF2D55',g:'linear-gradient(140deg,#FF2D55,#FF7A3D)',s:'М'}};
-const ST={MM:'у дома',GM:'гипермаркет',DG:'косметик',ME:'Экстра',MC:'Семейный',MA:'Аптека',V1:'В1',MM_MINI:'мини',ZARYAD:'Заряд',DARKSTORE:'даркстор'};
+const ST={MM:'у дома',GM:'гипермаркет',DG:'косметик',ME:'Экстра',MC:'Семейный',MA:'Аптека',V1:'В1',
+  MM_MINI:'мини',ZARYAD:'Заряд',DARKSTORE:'даркстор'};
 const DAY=86400000,now=()=>Date.now();
 const $=(s,r)=>(r||document).querySelector(s),$$=(s,r)=>[...(r||document).querySelectorAll(s)];
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const rub=n=>(Math.round(n*100)/100).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+' ₽';
+const rub=n=>(Math.round(Number(n)*100)/100).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+' ₽';
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 function hav(lo1,la1,lo2,la2){const R=6371,p1=la1*Math.PI/180,p2=la2*Math.PI/180,dp=(la2-la1)*Math.PI/180,dl=(lo2-lo1)*Math.PI/180;
   const a=Math.sin(dp/2)**2+Math.cos(p1)*Math.cos(p2)*Math.sin(dl/2)**2;return 2*R*Math.asin(Math.sqrt(a))}
@@ -402,63 +408,63 @@ function ago(ts){const s=Math.floor((now()-ts)/1000);if(s<60)return'только
 function left(ts){const d=Math.ceil((ts-now())/DAY);return d<=0?'истекла':d===1?'до завтра':d+' дн'}
 const heat=p=>p>=90?'b90':p>=70?'b70':p>=50?'b50':'b40';
 const tokens=s=>(s||'').toLowerCase().replace(/ё/g,'е').replace(/[^а-яa-z\s]/g,' ').split(/\s+/).filter(w=>w.length>3).slice(0,4);
+function rng(seed){let a=seed>>>0;return function(){a=(a+0x6D2B79F5)>>>0;let t=Math.imul(a^(a>>>15),1|a);
+  t=(t+Math.imul(t^(t>>>7),61|t))^t;return((t^(t>>>14))>>>0)/4294967296}}
 
-/* ── state ── */
+/* ═══ Состояние ═══ */
 const KEY='skidki.v2';
-let S={tab:'deals',loading:true,net:'boot',err:'',
+const S={tab:'deals',loading:true,net:'boot',err:'',loadedAt:0,
   user:{name:'Гость',role:'user',tariff:'—',until:0,active:false,maxStores:15,maxRadars:5,seeker:50,radarPct:5,
-    radius:3,geo:null,cats:[0,1,2,3,4,5,6,7,8,9,10,11],muted:false,balance:0,refCode:'',storesChangeAt:0},
+    radius:3,geo:null,cats:[0,1,2,3,4,5,6,7,8,9,10,11],muted:false,balance:0,refCode:''},
   stores:[],deals:[],sel:new Set(),radar:[],views:[],
   f:{chain:'all',cat:'all',q:'',sort:'pct',scope:'mine',onlyFood:false},
   map:{style:'dark',chain:'all',status:'all',onlySel:false,auto:false,lock:false,view:'map'},
   minPct:40,page:20,bulk:new Set(),bulkMode:false,rBulk:new Set(),rBulkMode:false,sound:true};
 try{const o=JSON.parse(localStorage.getItem(KEY)||'{}');
   if(o.f)S.f={...S.f,...o.f};if(o.map)S.map={...S.map,...o.map};
-  if(o.tab)S.tab=o.tab;if(o.sound!==undefined)S.sound=o.sound;if(o.minPct)S.minPct=o.minPct;}catch(e){}
+  if(o.tab)S.tab=o.tab;if(typeof o.sound==='boolean')S.sound=o.sound;
+  if(o.minPct)S.minPct=clamp(o.minPct,40,99)}catch(e){}
 Snd.on=S.sound;
-const save=()=>{try{localStorage.setItem(KEY,JSON.stringify({f:S.f,map:S.map,tab:S.tab,sound:S.sound,minPct:S.minPct}))}catch(e){}};
+function save(){try{localStorage.setItem(KEY,JSON.stringify({f:S.f,map:S.map,tab:S.tab,sound:S.sound,minPct:S.minPct}))}catch(e){}}
 
-/* ── net ── */
-const Net={
-  live:false,
+/* ═══ Сеть ═══ */
+const Net={live:false,
   h(){const o={'Content-Type':'application/json'};try{if(TG&&TG.initData)o['Authorization']='tma '+TG.initData}catch(e){}return o},
-  async req(path,opt={}){
-    const c=new AbortController();const t=setTimeout(()=>c.abort(),opt.timeout||15000);
-    try{const r=await fetch(path,{...opt,headers:this.h(),signal:c.signal});clearTimeout(t);
-      let j=null;try{j=await r.json()}catch(e){}
-      if(!r.ok)throw Object.assign(new Error((j&&j.error)||('HTTP '+r.status)),{status:r.status});
+  async req(path,opt){opt=opt||{};const c=new AbortController();const t=setTimeout(()=>c.abort(),opt.timeout||15000);
+    try{const r=await fetch(path,{method:opt.method||'GET',headers:this.h(),body:opt.body,signal:c.signal});
+      clearTimeout(t);let j=null;try{j=await r.json()}catch(e){}
+      if(!r.ok){const err=new Error((j&&j.error)||('HTTP '+r.status));err.status=r.status;throw err}
       return j;
-    }catch(e){clearTimeout(t);if(e.name==='AbortError')throw new Error('Сервер не ответил вовремя');throw e}
-  },
+    }catch(e){clearTimeout(t);if(e.name==='AbortError')throw new Error('Сервер не ответил вовремя');throw e}},
   async boot(){
     await this.req('/api/health',{timeout:6000});
     this.live=true;
     const j=await this.req('/api/bootstrap',{timeout:25000});
-    S.stores=j.stores||[];S.deals=(j.deals||[]).map(d=>({...d,hist:d.hist||[{t:d.ts,p:d.price,r:d.regular}]}));
+    S.stores=j.stores||[];
+    S.deals=(j.deals||[]).map(d=>({...d,hist:(d.hist&&d.hist.length)?d.hist:[{t:d.ts,p:d.price,r:d.regular}]}));
     S.sel=new Set(j.selected||[]);S.radar=j.radar||[];S.views=j.views||[];
-    S.user={...S.user,...j.user,cats:j.user.cats||S.user.cats};
-    S.minPct=Math.max(40,S.user.seeker||50);
-    S.net='live';S.err='';return true;
-  },
-  push(path,body,method){return this.req(path,{method:method||'POST',body:body?JSON.stringify(body):undefined,timeout:12000})}
-};
+    const u=j.user||{};
+    S.user={...S.user,...u,cats:Array.isArray(u.cats)?u.cats:S.user.cats};
+    S.minPct=clamp(Math.max(40,u.seeker||50),40,99);
+    S.net='live';S.err='';S.loadedAt=now();return true}};
 async function sync(path,body,method,rollback,okMsg){
-  if(!Net.live){if(okMsg)toast(okMsg,{icon:'💾',ms:1600});return true}
-  try{await Net.push(path,body,method);if(okMsg)toast(okMsg,{kind:'ok',icon:'✅',ms:1800});return true}
-  catch(e){rollback&&rollback();renderAll();Snd.play('err');hapN('error');
-    toast(e.message||'Не сохранено на сервере',{kind:'bad',icon:'⚠️',ms:5000});return false}
-}
+  if(!Net.live){if(okMsg)toast(okMsg,{kind:'ok',icon:'💾',ms:1700});return null}
+  try{const j=await Net.req(path,{method:method||'POST',body:body?JSON.stringify(body):undefined,timeout:12000});
+    if(okMsg)toast(okMsg,{kind:'ok',icon:'✅',ms:1900});return j||{}}
+  catch(e){if(rollback)rollback();renderAll();Snd.play('err');hapN('error');
+    toast(e.message||'Не сохранено на сервере',{kind:'bad',icon:'⚠️',ms:5200});return false}}
 
-/* ── demo fallback ── */
+/* ═══ Демо-набор (браузер без Telegram) ═══ */
 function demo(){
-  const R=(s=>()=>((s=Math.imul(s^s>>>15,1|s)),((s^s>>>7|Math.imul(s^s>>>7,61|s))^s)>>>0)/4294967296)(20261214);
+  const R=rng(20261214);
   const raw=[['5156','x5','ул. Снежная, 16к2',55.8543,37.6481],['3C0H','x5','ул. Снежная, 25',55.8565,37.6524],
   ['7K21','x5','Тверская ул., 18',55.7669,37.6055],['4M09','x5','ул. Арбат, 24',55.7494,37.5911],
   ['2L15','x5','ул. Таганская, 31',55.7404,37.6693],['9C41','x5','ул. Новослободская, 46',55.7856,37.5942],
   ['303857','mg','ул. Снежная, 18',55.8551,37.6493],['773077','mg','Тверская ул., 24',55.7681,37.6033],
   ['957787','mg','ул. Арбат, 32',55.7482,37.5878],['371089','mg','ул. Таганская, 40',55.7387,37.6725],
   ['777937','mg','ул. Новослободская, 62',55.7881,37.5921],['538247','mg','Кутузовский пр-т, 48',55.7381,37.5218]];
-  S.stores=raw.map(([id,ch,a,la,lo])=>({id,chain:ch,address:a,lat:la,lon:lo,status:'active',type:ch==='mg'&&R()<.3?'DG':'MM',city:'Москва',district:''}));
+  S.stores=raw.map(([id,ch,a,la,lo])=>({id,chain:ch,address:a,lat:la,lon:lo,status:'active',
+    type:(ch==='mg'&&R()<.3)?'DG':'MM',city:'Москва',district:''}));
   const P=[['Молоко Простоквашино 3.2% 930мл',6,'🥛',109.99],['Сыр Пармезан Алтареджио 200г',6,'🧀',349.99],
   ['Творог Простоквашино 5% 220г',6,'🥣',89.99],['Хлеб Дарницкий нарезной 350г',1,'🍞',49.99],
   ['Колбаса Балыковая Мираторг 250г',9,'🥓',299.99],['Сосиски Папа Может сливочные 400г',9,'🌭',219.99],
@@ -469,39 +475,48 @@ function demo(){
   ['Чипсы Lay’s сметана и лук 140г',0,'🥔',149.99],['Сок Сады Придонья яблоко 200мл',2,'🧃',39.99],
   ['Вода Шишкин лес 1.5л',2,'💧',69.99],['Пюре Фрутоняня яблоко-банан 90г',12,'🍼',59.99]];
   S.deals=[];let n=0;
-  S.stores.forEach((s,si)=>{[...P.keys()].sort(()=>R()-.5).slice(0,7).forEach(pi=>{
-    const [name,cat,emo,base]=P[pi];const rr=R();
-    const pct=rr<.1?90+Math.floor(R()*9):rr<.32?70+Math.floor(R()*19):rr<.68?50+Math.floor(R()*19):40+Math.floor(R()*9);
-    const regular=Math.round(base*(1+(R()*.2-.05))*100)/100,price=Math.max(.29,Math.round(regular*(1-pct/100)*100)/100);
-    const days=R()<.2?3+Math.floor(R()*3):8+Math.floor(R()*13),susp=R()<.1;
-    const baseline=susp?Math.round(regular/1.3*100)/100:regular;
-    const hist=[];for(let d=days;d>=0;d--)hist.push({t:now()-d*DAY,p:d<=2?price:Math.round(baseline*(1+(R()*.04-.02))*100)/100,r:baseline});
-    S.deals.push({id:'d'+(++n),store:s.id,plu:String(1000000+pi*137+si*7),name,cat,emo,regular,price,
-      pct:Math.round((1-price/regular)*100),stock:R()<.06?0:1+Math.floor(R()*30),baseline,days,susp,fresh:days<7,
-      card:R()<.25,end:now()+(1+Math.floor(R()*8))*DAY,ts:now()-Math.floor(R()*6)*3600000,hist,unit:'шт'});
-  })});
+  S.stores.forEach((s,si)=>{
+    const pick=[...P.keys()].sort(()=>R()-.5).slice(0,7);
+    pick.forEach(pi=>{
+      const pr=P[pi],name=pr[0],cat=pr[1],emo=pr[2],base=pr[3],rr=R();
+      const pct=rr<.1?90+Math.floor(R()*9):rr<.32?70+Math.floor(R()*19):rr<.68?50+Math.floor(R()*19):40+Math.floor(R()*9);
+      const regular=Math.round(base*(1+(R()*.2-.05))*100)/100;
+      const price=Math.max(.29,Math.round(regular*(1-pct/100)*100)/100);
+      const days=R()<.2?3+Math.floor(R()*3):8+Math.floor(R()*13),susp=R()<.1;
+      const baseline=susp?Math.round(regular/1.3*100)/100:regular;
+      const hist=[];
+      for(let d=days;d>=0;d--)hist.push({t:now()-d*DAY,p:d<=2?price:Math.round(baseline*(1+(R()*.04-.02))*100)/100,r:baseline});
+      S.deals.push({id:'d'+(++n),store:s.id,plu:String(1000000+pi*137+si*7),name,cat,emo,regular,price,
+        pct:Math.round((1-price/regular)*100),stock:R()<.06?0:1+Math.floor(R()*30),stockSuspect:false,
+        baseline,days,susp,fresh:days<7,card:R()<.25,end:now()+(1+Math.floor(R()*8))*DAY,
+        ts:now()-Math.floor(R()*6)*3600000,hist,unit:'шт'});
+    })});
   S.sel=new Set(['5156','3C0H','303857','773077']);
   S.radar=[{id:'r1',q:'Молоко Простоквашино 3.2% 930мл',plu:null,on:true,pct:5,cat:6,emo:'🥛'},
            {id:'r2',q:'Кофе Nescafe Gold 95г',plu:null,on:true,pct:15,cat:8,emo:'☕'}];
-  S.views=[];S.user={...S.user,name:'Демо-режим',tariff:'🔥 Хит 3 мес.',until:now()+63*DAY,active:true,
-    maxStores:50,maxRadars:10,geo:{lat:55.752,lon:37.617},refCode:'ref_demo'};
-  S.net='demo';
+  S.views=[];
+  S.user={...S.user,name:'Демо-режим',tariff:'🔥 Хит 3 мес.',until:now()+63*DAY,active:true,
+    maxStores:50,maxRadars:10,geo:{lat:55.752,lon:37.617},refCode:'ref_demo',balance:120};
+  S.net='demo';S.loadedAt=now();
 }
 
-/* ── derived ── */
+/* ═══ Производные ═══ */
 const storeById=id=>S.stores.find(s=>s.id===id);
-const kmTo=s=>{const g=S.user.geo;return (g&&s)?hav(g.lon,g.lat,s.lon,s.lat):(s&&s.km!=null?s.km:0)};
+function kmTo(s){if(!s)return 0;const g=S.user.geo;if(g)return hav(g.lon,g.lat,s.lon,s.lat);return typeof s.km==='number'?s.km:0}
 const inRadius=s=>!S.user.radius||kmTo(s)<=S.user.radius;
 function visibleDeals(){
   const f=S.f;let out=S.deals.slice();
   out=f.scope==='mine'?out.filter(d=>S.sel.has(d.store)):out.filter(d=>{const s=storeById(d.store);return s&&inRadius(s)});
   out=out.filter(d=>d.pct>=S.minPct);
-  if(f.chain!=='all')out=out.filter(d=>storeById(d.store)?.chain===f.chain);
-  if(f.cat!=='all')out=out.filter(d=>d.cat===f.cat);else if(S.user.cats.length<18)out=out.filter(d=>S.user.cats.includes(d.cat));
+  if(f.chain!=='all')out=out.filter(d=>{const s=storeById(d.store);return s&&s.chain===f.chain});
+  if(f.cat!=='all')out=out.filter(d=>d.cat===f.cat);
+  else if(S.user.cats.length<18)out=out.filter(d=>S.user.cats.includes(d.cat));
   if(f.onlyFood)out=out.filter(d=>d.cat<=11);
-  if(f.q.trim()){const q=f.q.trim().toLowerCase();out=out.filter(d=>d.name.toLowerCase().includes(q)||(storeById(d.store)?.address||'').toLowerCase().includes(q))}
+  if(f.q.trim()){const q=f.q.trim().toLowerCase();
+    out=out.filter(d=>d.name.toLowerCase().includes(q)||((storeById(d.store)||{}).address||'').toLowerCase().includes(q))}
   const C={pct:(a,b)=>b.pct-a.pct||a.price-b.price,price:(a,b)=>a.price-b.price,
-    save:(a,b)=>(b.regular-b.price)-(a.regular-a.price),near:(a,b)=>kmTo(storeById(a.store))-kmTo(storeById(b.store)),
+    save:(a,b)=>(b.regular-b.price)-(a.regular-a.price),
+    near:(a,b)=>kmTo(storeById(a.store))-kmTo(storeById(b.store)),
     fresh:(a,b)=>b.ts-a.ts,stock:(a,b)=>a.stock-b.stock};
   return out.sort(C[f.sort]||C.pct);
 }
@@ -509,54 +524,72 @@ function radarStats(r){
   const q=(r.q||'').toLowerCase();
   const m=S.deals.filter(d=>d.name.toLowerCase()===q||d.name.toLowerCase().includes(q)||(r.plu&&d.plu===r.plu));
   if(!m.length)return null;
-  const best=m.reduce((a,b)=>a.price<b.price?a:b);const h=best.hist||[];
-  const prev=h.length>1?h[h.length-2].p:best.price;
-  return {n:m.length,price:best.price,pct:best.pct,prev,drop:prev>0?Math.round((1-best.price/prev)*100):0,deal:best,hist:h};
+  const best=m.reduce((a,b)=>a.price<b.price?a:b);
+  const h=best.hist||[],prev=h.length>1?h[h.length-2].p:best.price;
+  return{n:m.length,price:best.price,pct:best.pct,prev,drop:prev>0?Math.round((1-best.price/prev)*100):0,deal:best,hist:h};
 }
 function verdict(d){
-  if(d.susp)return{k:'bad',t:'⚠️ Подозрительная скидка',p:`Магазин указывает ${rub(d.regular)}, но долго цена держалась на ${rub(d.baseline)}. Реальная выгода — ${Math.max(0,Math.round((1-d.price/d.baseline)*100))}%, а не ${d.pct}%.`};
-  if(d.fresh||d.days<7)return{k:'warn',t:'⏳ Проверяется',p:`Наблюдаем ${d.days} дн из 7. Антифейк включится сам, когда наберётся история стабильности.`};
-  return{k:'ok',t:'✅ Честная скидка',p:`Цена ${rub(d.baseline)} держалась ${d.days} дн подряд (±3%). Скидка подтверждена историей наблюдений.`};
+  if(d.susp)return{k:'bad',t:'⚠️ Подозрительная скидка',
+    p:'Магазин указывает '+rub(d.regular)+', но долго цена держалась на '+rub(d.baseline)+'. Реальная выгода — '+Math.max(0,Math.round((1-d.price/d.baseline)*100))+'%, а не '+d.pct+'%.'};
+  if(d.fresh||d.days<7)return{k:'warn',t:'⏳ Проверяется',
+    p:'Наблюдаем '+d.days+' дн из 7. Антифейк включится сам, когда наберётся история стабильности.'};
+  return{k:'ok',t:'✅ Честная скидка',
+    p:'Цена '+rub(d.baseline)+' держалась '+d.days+' дн подряд (±3%). Скидка подтверждена историей наблюдений.'};
 }
 function scanMatches(d){
   const base=tokens(d.name);if(!base.length)return[];
-  const out=[];
+  const out=[],seen=new Set();
   S.deals.forEach(x=>{
     const s=storeById(x.store);if(!s||!inRadius(s))return;
     if(x.plu===d.plu&&x.store===d.store)return;
-    const t=tokens(x.name);const hit=t.filter(w=>base.includes(w)).length;
-    if(x.plu===d.plu||hit>=Math.min(2,base.length))out.push({...x,store_:s,km:kmTo(s),same:x.plu===d.plu||hit===base.length});
+    const t=tokens(x.name),hit=t.filter(w=>base.includes(w)).length;
+    const same=x.plu===d.plu||hit===base.length;
+    if(!(x.plu===d.plu||hit>=Math.min(2,base.length)))return;
+    const k=x.store+'|'+x.plu;if(seen.has(k))return;seen.add(k);
+    out.push({...x,st:s,km:kmTo(s),same});
   });
-  const seen=new Set();
-  return out.filter(x=>{const k=x.store+'|'+x.plu;if(seen.has(k))return false;seen.add(k);return true})
-    .sort((a,b)=>a.price-b.price).slice(0,24);
+  return out.sort((a,b)=>a.price-b.price).slice(0,24);
 }
 
-/* ── ui helpers ── */
-function toast(msg,o={}){
-  const w=$('#toasts'),el=document.createElement('div');el.className='toast '+(o.kind||'');
-  el.innerHTML=`<em>${o.icon||'✅'}</em><b>${esc(msg)}</b>`+(o.undo?'<button class="u">Отменить</button>':'');
+/* ═══ UI-помощники ═══ */
+function toast(msg,o){
+  o=o||{};const w=$('#toasts'),el=document.createElement('div');
+  el.className='toast '+(o.kind||'');
+  el.innerHTML='<em>'+(o.icon||'✅')+'</em><b>'+esc(msg)+'</b>'+(o.undo?'<button class="u">Отменить</button>':'');
   w.appendChild(el);let done=false;
   const kill=()=>{if(done)return;done=true;el.classList.add('out');setTimeout(()=>el.remove(),300)};
   if(o.undo)$('.u',el).onclick=()=>{o.undo();kill();Snd.play('add');hap('medium')};
-  setTimeout(kill,o.ms||(o.undo?6500:2600));while(w.children.length>3)w.firstChild.remove();
+  setTimeout(kill,o.ms||(o.undo?6500:2600));
+  while(w.children.length>3)w.firstChild.remove();
 }
 function spark(h,w,ht,big){
-  if(!h||h.length<2)return `<svg class="${big?'':'spark'}" viewBox="0 0 ${w} ${ht}"></svg>`;
-  const ps=h.map(x=>x.p),mn=Math.min(...ps),mx=Math.max(...ps),sp=(mx-mn)||1;
+  if(!h||h.length<2)return '<svg class="'+(big?'':'spark')+'" viewBox="0 0 '+w+' '+ht+'"></svg>';
+  const ps=h.map(x=>x.p),mn=Math.min.apply(null,ps),mx=Math.max.apply(null,ps),sp=(mx-mn)||1;
   const X=i=>big?(i/(h.length-1))*(w-8)+4:(i/(h.length-1))*w;
   const Y=v=>big?ht-8-((v-mn)/sp)*(ht-20):ht-2-((v-mn)/sp)*(ht-4);
-  const pts=h.map((x,i)=>`${X(i).toFixed(1)},${Y(x.p).toFixed(1)}`).join(' ');
+  const pts=h.map((x,i)=>X(i).toFixed(1)+','+Y(x.p).toFixed(1)).join(' ');
   const id='g'+Math.random().toString(36).slice(2,8),last=h[h.length-1];
-  return `<svg class="${big?'':'spark'}" viewBox="0 0 ${w} ${ht}" preserveAspectRatio="none" aria-hidden="true">
-  <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#B8FF3C" stop-opacity=".38"/><stop offset="1" stop-color="#B8FF3C" stop-opacity="0"/></linearGradient></defs>
-  ${big?`<polygon points="${X(0)},${ht} ${pts} ${X(h.length-1)},${ht}" fill="url(#${id})"/>`:''}
-  <polyline points="${pts}" fill="none" stroke="${last.p<mn+sp*.2?'#B8FF3C':'#35E0F0'}" stroke-width="${big?2.4:1.8}" stroke-linejoin="round"/>
-  <circle cx="${X(h.length-1).toFixed(1)}" cy="${Y(last.p).toFixed(1)}" r="${big?4:2.6}" fill="#B8FF3C" stroke="#0D0712" stroke-width="1.6"/></svg>`;
+  return '<svg class="'+(big?'':'spark')+'" viewBox="0 0 '+w+' '+ht+'" preserveAspectRatio="none" aria-hidden="true">'+
+    '<defs><linearGradient id="'+id+'" x1="0" y1="0" x2="0" y2="1">'+
+    '<stop offset="0" stop-color="#B8FF3C" stop-opacity=".38"/><stop offset="1" stop-color="#B8FF3C" stop-opacity="0"/></linearGradient></defs>'+
+    (big?'<polygon points="'+X(0)+','+ht+' '+pts+' '+X(h.length-1)+','+ht+'" fill="url(#'+id+')"/>':'')+
+    '<polyline points="'+pts+'" fill="none" stroke="'+(last.p<mn+sp*.2?'#B8FF3C':'#35E0F0')+'" stroke-width="'+(big?2.4:1.8)+'" stroke-linejoin="round"/>'+
+    '<circle cx="'+X(h.length-1).toFixed(1)+'" cy="'+Y(last.p).toFixed(1)+'" r="'+(big?4:2.6)+'" fill="#B8FF3C" stroke="#0D0712" stroke-width="1.6"/></svg>';
 }
-const thumb=(d,c)=>`<div class="thumb ${c||''}" style="background:linear-gradient(145deg,${CATG[d.cat]||CATG[17]})"><span>${d.emo||CATS[d.cat]?.[0]||'🛒'}</span></div>`;
+const thumb=(d,c)=>'<div class="thumb '+(c||'')+'" style="background:linear-gradient(145deg,'+(CATG[d.cat]||CATG[17])+')"><span>'+(d.emo||(CATS[d.cat]||['🛒'])[0])+'</span></div>';
 const skeletons=n=>Array.from({length:n},()=>'<div class="sk"></div>').join('');
-
+function netBanner(){
+  if(S.net==='error')return '<div class="banner err"><em>📡</em><div><b>Нет связи с сервером.</b><br>'+esc(S.err||'Показаны последние данные.')+
+    '<div style="margin-top:8px"><button class="btn sm dg" data-retry>Повторить</button></div></div></div>';
+  if(S.net==='demo')return '<div class="banner warn"><em>🧪</em><div><b>Демо-режим.</b> Открой приложение из Telegram — подтянутся реальные магазины и скидки.</div></div>';
+  if(S.net==='live'&&!S.user.active)return '<div class="banner warn"><em>💎</em><div><b>Подписка не активна.</b> Настройки сохраняются, но пуши в чат не приходят.'+
+    '<div style="margin-top:8px"><button class="btn sm pri" data-goto="me">Открыть профиль</button></div></div></div>';
+  return '';
+}
+function bindCommon(p){
+  $$('[data-retry]',p).forEach(b=>b.onclick=()=>reload());
+  $$('[data-goto]',p).forEach(b=>b.onclick=()=>go(b.dataset.goto));
+}
 function paintHeader(){
   $('#thrVal').textContent=S.minPct+'%';
   $('#radVal').textContent=S.user.radius?S.user.radius+' км':'∞';
@@ -564,50 +597,43 @@ function paintHeader(){
   $('#cntVal').textContent=S.loading?'…':visibleDeals().length;
   const hot=S.deals.filter(d=>S.sel.has(d.store)&&d.pct>=90&&d.stock>0).length;
   const b=$('#bDeals');b.hidden=!hot;b.textContent=hot>99?'99+':hot;
-  const on=S.radar.filter(r=>r.on).length;const br=$('#bRadar');br.hidden=!on;br.textContent=on;
+  const on=S.radar.filter(r=>r.on).length,br=$('#bRadar');br.hidden=!on;br.textContent=on;
   $('#sndBtn').className='ib '+(Snd.on?'on':'off');$('#sndBtn').textContent=Snd.on?'🔊':'🔇';
-  const p=$('#modePill');p.className='pill '+(S.net==='live'?'live':S.net==='error'?'err':'demo');
+  const p=$('#modePill');
+  p.className='pill '+(S.net==='live'?'live':S.net==='error'?'err':'demo');
   p.textContent=S.net==='live'?'live':S.net==='error'?'офлайн':S.net==='boot'?'…':'демо';
-  $('#srcTag').textContent=S.net==='live'?`обновлено ${ago(S.loadedAt||now())}`:S.net==='boot'?'загрузка…':'Магнит · Пятёрочка';
+  $('#srcTag').textContent=S.net==='live'?('обновлено '+ago(S.loadedAt||now())):S.net==='boot'?'загрузка…':'Магнит · Пятёрочка';
   $('#syncBtn').className='ib'+(S.loading?' spin':'');
 }
-function netBanner(){
-  if(S.net==='error')return `<div class="banner err"><em>📡</em><div><b>Нет связи с сервером.</b><br>${esc(S.err||'Показаны последние данные.')}
-    <div style="margin-top:8px"><button class="btn sm dg" id="retry">Повторить</button></div></div></div>`;
-  if(S.net==='demo')return `<div class="banner warn"><em>🧪</em><div><b>Демо-режим.</b> Открой приложение из Telegram — подтянутся твои реальные магазины и скидки.</div></div>`;
-  if(S.net==='live'&&!S.user.active)return `<div class="banner warn"><em>💎</em><div><b>Подписка не активна.</b> Настройки сохраняются, но пуши в чат не приходят.
-    <div style="margin-top:8px"><button class="btn sm pri" data-goto="me">Открыть профиль</button></div></div></div>`;
-  return '';
-}
 
-/* ── deals ── */
+/* ═══ Лента скидок ═══ */
 function renderDeals(){
   const p=$('#p-deals'),f=S.f;
   if(S.loading){p.innerHTML=skeletons(6);return}
   const all=visibleDeals(),list=all.slice(0,S.page);
-  const sv=S.views.map(v=>`<button class="fchip cy" data-view="${esc(v.id)}">⭐ ${esc(v.n)}<span class="x" data-vdel="${esc(v.id)}">✕</span></button>`).join('');
-  p.innerHTML=netBanner()+`
-  <div class="search"><span>🔎</span><input id="dq" placeholder="Товар или адрес…" value="${esc(f.q)}" autocomplete="off">${f.q?'<button class="cl" id="dqc">✕</button>':''}</div>
-  <div class="fbar">
-    <button class="fchip ${f.scope==='mine'?'on':''}" data-scope="mine">🏪 Мои (${S.sel.size})</button>
-    <button class="fchip ${f.scope==='city'?'on cy':''}" data-scope="city">🌆 Весь город</button>
-    <button class="fchip ${f.chain==='x5'?'on x5':''}" data-chain="x5">🟣 Пятёрочка</button>
-    <button class="fchip ${f.chain==='mg'?'on mg':''}" data-chain="mg">🔴 Магнит</button>
-    <button class="fchip ${f.onlyFood?'on':''}" data-food="1">🥗 Только еда</button>${sv}
-    <button class="fchip" id="saveView">💾 Сохранить вид</button>
-  </div>
-  <div class="fbar"><button class="fchip ${f.cat==='all'?'on':''}" data-cat="all">Все каталоги</button>
-    ${CATS.map((c,i)=>`<button class="fchip ${f.cat===i?'on':''}" data-cat="${i}">${c[0]} ${esc(c[1])}</button>`).join('')}</div>
-  <div class="crow" style="margin:2px 0 10px"><label>Сортировка</label>
-    <select id="dsort">${[['pct','Скидка ↓'],['price','Цена ↑'],['save','Экономия ₽ ↓'],['near','Ближе ко мне'],['fresh','Свежие'],['stock','Мало остатка']]
-      .map(([v,t])=>`<option value="${v}"${f.sort===v?' selected':''}>${t}</option>`).join('')}</select>
-    <button class="btn sm ${S.bulkMode?'pri':'gh'}" id="bulkT" style="flex:0 0 auto">${S.bulkMode?'✓ Готово':'☑ Выбрать'}</button></div>
-  <div class="sec"><h2>${all.length} предложений</h2><span class="ln"></span><span class="muted" style="font-size:11px">от ${S.minPct}%</span></div>
-  ${list.length?`<div class="deals">${list.map(dealCard).join('')}</div>`:emptyDeals()}
-  ${all.length>S.page?`<button class="btn gh bl" id="more" style="margin-top:12px">Показать ещё ${Math.min(20,all.length-S.page)}</button>`:''}
-  ${S.bulkMode?`<div class="bulkbar"><b>${S.bulk.size} выбрано</b><button class="btn sm cy" id="bRadar" ${S.bulk.size?'':'disabled'}>🎯 В радар</button>
-    <button class="btn sm gh" id="bAll">Все</button><button class="btn sm gh" id="bNone">Снять</button></div>`:''}
-  <p class="hint">Порог ${S.minPct}% меняется в шапке из любого раздела. Антифейк проверяет каждую скидку по истории цены.</p>`;
+  const sv=S.views.map(v=>'<button class="fchip cy" data-view="'+esc(v.id)+'">⭐ '+esc(v.n)+'<span class="x" data-vdel="'+esc(v.id)+'">✕</span></button>').join('');
+  p.innerHTML=netBanner()+
+  '<div class="search"><span>🔎</span><input id="dq" placeholder="Товар или адрес…" value="'+esc(f.q)+'" autocomplete="off">'+(f.q?'<button class="cl" id="dqc">✕</button>':'')+'</div>'+
+  '<div class="fbar">'+
+    '<button class="fchip '+(f.scope==='mine'?'on':'')+'" data-scope="mine">🏪 Мои ('+S.sel.size+')</button>'+
+    '<button class="fchip '+(f.scope==='city'?'on cy':'')+'" data-scope="city">🌆 Весь город</button>'+
+    '<button class="fchip '+(f.chain==='x5'?'on x5':'')+'" data-chain="x5">🟣 Пятёрочка</button>'+
+    '<button class="fchip '+(f.chain==='mg'?'on mg':'')+'" data-chain="mg">🔴 Магнит</button>'+
+    '<button class="fchip '+(f.onlyFood?'on':'')+'" data-food="1">🥗 Только еда</button>'+
+    '<button class="fchip" id="scanPick">🔍 Скан товара</button>'+sv+
+    '<button class="fchip" id="saveView">💾 Сохранить вид</button></div>'+
+  '<div class="fbar"><button class="fchip '+(f.cat==='all'?'on':'')+'" data-cat="all">Все каталоги</button>'+
+    CATS.map((c,i)=>'<button class="fchip '+(f.cat===i?'on':'')+'" data-cat="'+i+'">'+c[0]+' '+esc(c[1])+'</button>').join('')+'</div>'+
+  '<div class="crow" style="margin:2px 0 10px"><label>Сортировка</label><select id="dsort">'+
+    [['pct','Скидка ↓'],['price','Цена ↑'],['save','Экономия ₽ ↓'],['near','Ближе ко мне'],['fresh','Свежие'],['stock','Мало остатка']]
+    .map(o=>'<option value="'+o[0]+'"'+(f.sort===o[0]?' selected':'')+'>'+o[1]+'</option>').join('')+'</select>'+
+    '<button class="btn sm '+(S.bulkMode?'pri':'gh')+'" id="bulkT" style="flex:0 0 auto">'+(S.bulkMode?'✓ Готово':'☑ Выбрать')+'</button></div>'+
+  '<div class="sec"><h2>'+all.length+' предложений</h2><span class="ln"></span><span class="muted" style="font-size:11px">от '+S.minPct+'%</span></div>'+
+  (list.length?'<div class="deals">'+list.map(dealCard).join('')+'</div>':emptyDeals())+
+  (all.length>S.page?'<button class="btn gh bl" id="more" style="margin-top:12px">Показать ещё '+Math.min(20,all.length-S.page)+'</button>':'')+
+  (S.bulkMode?'<div class="bulkbar"><b>'+S.bulk.size+' выбрано</b><button class="btn sm cy" id="bRadar" '+(S.bulk.size?'':'disabled')+'>🎯 В радар</button>'+
+    '<button class="btn sm gh" id="bAll">Все</button><button class="btn sm gh" id="bNone">Снять</button></div>':'')+
+  '<p class="hint">Порог '+S.minPct+'% меняется в шапке из любого раздела. Антифейк проверяет каждую скидку по истории цены.</p>';
   wireDeals(all);
 }
 function dealCard(d,i){
@@ -618,21 +644,22 @@ function dealCard(d,i){
   if(d.stockSuspect)tags.push('<span class="tag warn">остаток уточняется</span>');
   else if(d.stock===0)tags.push('<span class="tag bad">нет в наличии</span>');
   else if(d.stock<=3)tags.push('<span class="tag low">осталось '+d.stock+'</span>');
-  return `<button class="deal ${S.bulk.has(d.id)?'sel':''}" data-deal="${d.id}" style="animation-delay:${Math.min(i*24,320)}ms">
-    ${S.bulkMode?'<span class="pick">✓</span>':''}${thumb(d)}
-    <div class="dbody"><div class="dname">${esc(d.name)}</div>
-      <div class="dprice"><b>${rub(d.price)}</b><s>${rub(d.regular)}</s></div>
-      <div class="tags">${tags.join('')}</div>
-      <div class="dmeta"><span class="dot ${s.chain}"></span>${CH[s.chain].n} · ${distTxt(kmTo(s))} · ${left(d.end)}</div>
-      <div class="daddr">${esc(s.address)}</div></div>
-    <span class="badge ${heat(d.pct)}">−${d.pct}%<small>выгода</small></span></button>`;
+  return '<button class="deal '+(S.bulk.has(d.id)?'sel':'')+'" data-deal="'+d.id+'" style="animation-delay:'+Math.min(i*24,320)+'ms">'+
+    (S.bulkMode?'<span class="pick">✓</span>':'')+thumb(d)+
+    '<div class="dbody"><div class="dname">'+esc(d.name)+'</div>'+
+    '<div class="dprice"><b>'+rub(d.price)+'</b><s>'+rub(d.regular)+'</s></div>'+
+    '<div class="tags">'+tags.join('')+'</div>'+
+    '<div class="dmeta"><span class="dot '+s.chain+'"></span>'+CH[s.chain].n+' · '+distTxt(kmTo(s))+' · '+left(d.end)+'</div>'+
+    '<div class="daddr">'+esc(s.address)+'</div></div>'+
+    '<span class="badge '+heat(d.pct)+'">−'+d.pct+'%<small>выгода</small></span></button>';
 }
 function emptyDeals(){
   const noStore=S.f.scope==='mine'&&!S.sel.size;
-  return `<div class="empty"><em>${noStore?'🗺':'🔍'}</em><b>${noStore?'Сначала выбери магазины':'Ничего не нашлось'}</b>
-    ${noStore?'Открой карту, поставь радиус и отметь точки рядом с домом.':'Снизь порог, расширь радиус или сбрось фильтры.'}
-    <div style="margin-top:16px;display:flex;gap:8px;justify-content:center">
-    ${noStore?'<button class="btn pri" data-goto="map">🗺 Открыть карту</button>':'<button class="btn pri" id="lower">🎚 Порог 40%</button><button class="btn gh" id="reset">Сбросить</button>'}</div></div>`;
+  return '<div class="empty"><em>'+(noStore?'🗺':'🔍')+'</em><b>'+(noStore?'Сначала выбери магазины':'Ничего не нашлось')+'</b>'+
+    (noStore?'Открой карту, поставь радиус и отметь точки рядом с домом.':'Снизь порог, расширь радиус или сбрось фильтры.')+
+    '<div style="margin-top:16px;display:flex;gap:8px;justify-content:center">'+
+    (noStore?'<button class="btn pri" data-goto="map">🗺 Открыть карту</button>':
+     '<button class="btn pri" id="lower">🎚 Порог 40%</button><button class="btn gh" id="reset">Сбросить</button>')+'</div></div>';
 }
 function wireDeals(all){
   const p=$('#p-deals'),q=$('#dq',p);
@@ -646,48 +673,67 @@ function wireDeals(all){
   $('#dsort',p).onchange=e=>{S.f.sort=e.target.value;S.page=20;save();renderDeals();Snd.play('tick')};
   $('#bulkT',p).onclick=()=>{S.bulkMode=!S.bulkMode;S.bulk.clear();renderDeals();Snd.play('tap');hap()};
   const m=$('#more',p);if(m)m.onclick=()=>{S.page+=20;renderDeals();Snd.play('tick')};
-  $$('[data-deal]',p).forEach(b=>b.onclick=()=>{const id=b.dataset.deal;
+  $('#scanPick',p).onclick=()=>scanPickSheet();
+  $$('[data-deal]',p).forEach(b=>b.onclick=()=>{
+    const id=b.dataset.deal;
     if(S.bulkMode){S.bulk.has(id)?S.bulk.delete(id):S.bulk.add(id);b.classList.toggle('sel',S.bulk.has(id));
-      $('.bulkbar b',p).textContent=S.bulk.size+' выбрано';$('#bRadar',p).disabled=!S.bulk.size;Snd.play('tick');hap();return}
+      const bb=$('.bulkbar b',p);if(bb)bb.textContent=S.bulk.size+' выбрано';
+      const br=$('#bRadar',p);if(br)br.disabled=!S.bulk.size;Snd.play('tick');hap();return}
     openDeal(id)});
-  const bR=$('#bRadar',p);if(bR)bR.onclick=async()=>{
-    const items=[...S.bulk].map(id=>S.deals.find(x=>x.id===id)).filter(Boolean);let add=0;
+  const bR=$('#bRadar',p);
+  if(bR)bR.onclick=async()=>{
+    const items=[...S.bulk].map(id=>S.deals.find(x=>x.id===id)).filter(Boolean);
+    let add=0;
     for(const d of items){
       if(S.radar.some(r=>(r.q||'').toLowerCase()===d.name.toLowerCase()))continue;
       if(S.radar.length>=S.user.maxRadars)break;
-      const tmp={id:'t'+now()+add,q:d.name,plu:d.plu,on:true,pct:S.user.radarPct,cat:d.cat,emo:d.emo};
-      S.radar.push(tmp);add++;
-      const ok=await sync('/api/radar',{q:d.name,plu:d.plu,pct:S.user.radarPct},null,()=>{S.radar=S.radar.filter(r=>r!==tmp)});
-      if(ok&&Net.live){try{const j=await Net.push('/api/radar',{q:d.name,plu:d.plu,pct:S.user.radarPct});if(j&&j.id)tmp.id=String(j.id)}catch(e){}}
+      const ok=await radarAdd(d.name,d.plu,d.cat,d.emo,S.user.radarPct);
+      if(ok)add++;
     }
-    S.bulk.clear();S.bulkMode=false;renderDeals();paintHeader();Snd.play(add?'coin':'err');hapN(add?'success':'error');
-    toast(add?`В радар добавлено: ${add}`:'Лимит радаров или уже есть',{kind:add?'ok':'bad',icon:add?'🎯':'⚠️'});
+    S.bulk.clear();S.bulkMode=false;renderDeals();paintHeader();
+    Snd.play(add?'coin':'err');hapN(add?'success':'error');
+    toast(add?('В радар добавлено: '+add):'Лимит радаров или уже есть',{kind:add?'ok':'bad',icon:add?'🎯':'⚠️'});
   };
   const bA=$('#bAll',p);if(bA)bA.onclick=()=>{all.slice(0,S.page).forEach(d=>S.bulk.add(d.id));renderDeals();Snd.play('tick')};
   const bN=$('#bNone',p);if(bN)bN.onclick=()=>{S.bulk.clear();renderDeals();Snd.play('tick')};
   const lo=$('#lower',p);if(lo)lo.onclick=()=>setThreshold(40);
   const rs=$('#reset',p);if(rs)rs.onclick=()=>{S.f={chain:'all',cat:'all',q:'',sort:'pct',scope:'city',onlyFood:false};S.page=20;save();renderDeals();Snd.play('add')};
-  const rt=$('#retry',p);if(rt)rt.onclick=()=>reload();
   $$('[data-view]',p).forEach(b=>b.onclick=async e=>{
-    if(e.target.dataset.vdel){const id=e.target.dataset.vdel,i=S.views.findIndex(v=>v.id===id),v=S.views[i];
+    if(e.target.dataset.vdel){
+      const id=e.target.dataset.vdel,i=S.views.findIndex(v=>v.id===id),v=S.views[i];
+      if(!v)return;
       S.views.splice(i,1);renderDeals();Snd.play('del');
       await sync('/api/views/'+encodeURIComponent(id),null,'DELETE',()=>{S.views.splice(i,0,v)});
-      toast('Вид «'+v.n+'» удалён',{icon:'🗑',undo:async()=>{S.views.splice(i,0,v);renderDeals();await sync('/api/views',v)}});return}
-    const v=S.views.find(x=>x.id===b.dataset.view);S.f={...S.f,...v.f};S.minPct=Math.max(40,v.min||40);S.page=20;save();
+      toast('Вид «'+v.n+'» удалён',{icon:'🗑',undo:async()=>{S.views.splice(i,0,v);renderDeals();await sync('/api/views',v)}});
+      return}
+    const v=S.views.find(x=>x.id===b.dataset.view);if(!v)return;
+    S.f={...S.f,...v.f};S.minPct=clamp(Math.max(40,v.min||40),40,99);S.page=20;save();
     renderDeals();paintHeader();Snd.play('add');hap('medium');toast('Вид «'+v.n+'» применён',{icon:'⭐'});
   });
   $('#saveView',p).onclick=saveViewSheet;
-  $$('[data-goto]',p).forEach(b=>b.onclick=()=>go(b.dataset.goto));
+  bindCommon(p);
+}
+async function radarAdd(q,plu,cat,emo,pct){
+  if(S.radar.length>=S.user.maxRadars){Snd.play('err');hapN('error');toast('Лимит радаров: '+S.user.maxRadars,{kind:'bad',icon:'⛔'});return false}
+  if(S.radar.some(r=>(r.q||'').toLowerCase()===q.toLowerCase())){Snd.play('err');toast('Уже на радаре',{icon:'ℹ️'});return false}
+  const item={id:'tmp'+now()+Math.random().toString(36).slice(2,6),q,plu:plu||null,on:true,pct,cat,emo};
+  S.radar.push(item);paintHeader();if(S.tab==='radar')renderRadar();
+  const j=await sync('/api/radar',{q,plu:plu||null,pct},null,()=>{S.radar=S.radar.filter(r=>r!==item)});
+  if(j&&j.id)item.id=String(j.id);
+  return j!==false;
 }
 function saveViewSheet(){
-  openSheet(`<h3>💾 Сохранить вид</h3><p class="sub">Фильтры и порог ${S.minPct}% станут быстрым пресетом.</p>
-   <div class="search" style="margin:0"><span>✏️</span><input id="vn" placeholder="Например: Молочка ≥60%" maxlength="28"></div>
-   <div class="row" style="margin-top:12px"><button class="btn gh" data-close>Отмена</button><button class="btn pri" id="vok">Сохранить</button></div>`);
-  const i=$('#vn');setTimeout(()=>i&&i.focus(),260);
-  $('#vok').onclick=async()=>{const n=(i.value||'').trim()||('Вид '+(S.views.length+1));
-    const item={id:'v'+now(),n,f:{...S.f},min:S.minPct};S.views.push(item);closeSheet();renderDeals();
-    Snd.play('coin');hapN('success');
-    await sync('/api/views',item,null,()=>{S.views=S.views.filter(v=>v!==item)},'Вид «'+n+'» сохранён')};
+  openSheet('<h3>💾 Сохранить вид</h3><p class="sub">Фильтры и порог '+S.minPct+'% станут быстрым пресетом.</p>'+
+   '<div class="search" style="margin:0"><span>✏️</span><input id="vn" placeholder="Например: Молочка ≥60%" maxlength="28"></div>'+
+   '<div class="row" style="margin-top:12px"><button class="btn gh" data-close>Отмена</button><button class="btn pri" id="vok">Сохранить</button></div>');
+  const i=$('#vn');setTimeout(()=>{if(i)i.focus()},260);
+  $('#vok').onclick=async()=>{
+    const n=((i&&i.value)||'').trim()||('Вид '+(S.views.length+1));
+    const item={id:'v'+now(),n,f:{...S.f},min:S.minPct};
+    S.views.push(item);closeSheet();renderDeals();Snd.play('coin');hapN('success');
+    const j=await sync('/api/views',item,null,()=>{S.views=S.views.filter(v=>v!==item)},'Вид «'+n+'» сохранён');
+    if(j&&j.view)item.id=j.view.id;
+  };
 }
 async function setThreshold(v){
   const old=S.minPct;S.minPct=clamp(v,40,99);S.user.seeker=S.minPct;save();renderAll();
@@ -695,82 +741,98 @@ async function setThreshold(v){
   await sync('/api/prefs',{threshold:S.minPct},null,()=>{S.minPct=old;S.user.seeker=old},'Порог: '+S.minPct+'%');
 }
 
-/* ── drawer ── */
+/* ═══ Карточка скидки ═══ */
 let drawerOpen=false;
 function openDeal(id){
   const d=S.deals.find(x=>x.id===id);if(!d)return;
-  const s=storeById(d.store),v=verdict(d),inR=S.sel.has(s.id);
+  const s=storeById(d.store);if(!s)return;
+  const v=verdict(d),inR=S.sel.has(s.id);
   $('#dTitle').textContent=d.name;
-  $('#dSub').textContent=(CATS[d.cat]?.[0]||'🛒')+' '+(CATS[d.cat]?.[1]||'Прочее')+' · PLU '+d.plu;
-  $('#dBody').innerHTML=`
-   <div class="hero">${thumb(d)}<div style="flex:1;min-width:0"><div class="big">${rub(d.price)}</div><s>${rub(d.regular)}</s>
-     <div class="tags" style="margin-top:8px"><span class="badge ${heat(d.pct)}" style="position:static;display:inline-block">−${d.pct}%</span>
-     ${d.card?'<span class="tag card">нужна карта</span>':''}${d.unit==='кг'?'<span class="tag info">на развес</span>':''}</div></div></div>
-   <div class="verdict ${v.k}"><b>${v.t}</b><p>${esc(v.p)}</p></div>
-   <div class="hist"><div class="hh"><span>История цены · ${d.days} дн</span><span>${rub(d.baseline)} базовая</span></div>
-     ${spark(d.hist,320,76,true)}
-     <div class="hh" style="margin:8px 0 0"><span>мин ${rub(Math.min(...d.hist.map(x=>x.p)))}</span><span>макс ${rub(Math.max(...d.hist.map(x=>x.p)))}</span></div></div>
-   <div class="card" style="padding:12px">
-     <div class="kv"><span class="k">Магазин</span><span class="v"><span class="dot ${s.chain}" style="display:inline-block;margin-right:5px"></span>${CH[s.chain].n} ${esc(s.id)}</span></div>
-     <div class="kv"><span class="k">Формат</span><span class="v">${ST[s.type]||s.type||'—'}</span></div>
-     <div class="kv"><span class="k">Адрес</span><span class="v" style="max-width:60%">${esc(s.address)}</span></div>
-     <div class="kv"><span class="k">Расстояние</span><span class="v" style="color:var(--cyan)">${distTxt(kmTo(s))}</span></div>
-     <div class="kv"><span class="k">Остаток</span><span class="v" style="color:${d.stock===0?'var(--crimson)':d.stock<=3?'var(--amber)':'var(--ok)'}">${d.stockSuspect?'уточняется':d.stock===0?'нет':d.stock+' '+d.unit}</span></div>
-     <div class="kv"><span class="k">Акция до</span><span class="v">${new Date(d.end).toLocaleDateString('ru-RU')} · ${left(d.end)}</span></div>
-     <div class="kv"><span class="k">Обновлено</span><span class="v">${ago(d.ts)}</span></div>
-     <div class="kv"><span class="k">Экономия</span><span class="v" style="color:var(--lime)">${rub(d.regular-d.price)}</span></div></div>
-   <div class="dacts">
-     <button class="btn cy bl" id="aScan">🔍 Скан: где ещё дешевле в радиусе</button>
-     <button class="btn pri bl" id="aRadar">🎯 Поставить на радар</button>
-     <div class="row"><button class="btn ${inR?'dg':'gh'}" id="aStore">${inR?'➖ Убрать магазин':'➕ Мой магазин'}</button>
-       <button class="btn gh" id="aMap">🗺 На карте</button></div>
-     <button class="btn gh bl" id="aRefresh">🔄 Проверить актуальность</button>
-     <button class="btn gh bl" id="aErr">⚠️ Сообщить о неверной цене</button></div>`;
+  $('#dSub').textContent=(CATS[d.cat]||['🛒','Прочее'])[0]+' '+(CATS[d.cat]||['','Прочее'])[1]+' · PLU '+d.plu;
+  const hs=d.hist||[];
+  $('#dBody').innerHTML=
+   '<div class="hero">'+thumb(d)+'<div style="flex:1;min-width:0"><div class="big">'+rub(d.price)+'</div><s>'+rub(d.regular)+'</s>'+
+     '<div class="tags" style="margin-top:8px"><span class="badge '+heat(d.pct)+'" style="position:static;display:inline-block">−'+d.pct+'%</span>'+
+     (d.card?'<span class="tag card">нужна карта</span>':'')+(d.unit==='кг'?'<span class="tag info">на развес</span>':'')+'</div></div></div>'+
+   '<div class="verdict '+v.k+'"><b>'+v.t+'</b><p>'+esc(v.p)+'</p></div>'+
+   '<div class="hist"><div class="hh"><span>История цены · '+d.days+' дн</span><span>'+rub(d.baseline)+' базовая</span></div>'+
+     spark(hs,320,76,true)+
+     '<div class="hh" style="margin:8px 0 0"><span>мин '+(hs.length?rub(Math.min.apply(null,hs.map(x=>x.p))):'—')+'</span><span>макс '+(hs.length?rub(Math.max.apply(null,hs.map(x=>x.p))):'—')+'</span></div></div>'+
+   '<div class="card" style="padding:12px">'+
+     '<div class="kv"><span class="k">Магазин</span><span class="v"><span class="dot '+s.chain+'" style="display:inline-block;margin-right:5px"></span>'+CH[s.chain].n+' '+esc(s.id)+'</span></div>'+
+     '<div class="kv"><span class="k">Формат</span><span class="v">'+(ST[s.type]||s.type||'—')+'</span></div>'+
+     '<div class="kv"><span class="k">Адрес</span><span class="v" style="max-width:60%">'+esc(s.address)+'</span></div>'+
+     '<div class="kv"><span class="k">Расстояние</span><span class="v" style="color:var(--cyan)">'+distTxt(kmTo(s))+'</span></div>'+
+     '<div class="kv"><span class="k">Остаток</span><span class="v" style="color:'+(d.stock===0?'var(--crimson)':d.stock<=3?'var(--amber)':'var(--ok)')+'">'+
+       (d.stockSuspect?'уточняется':d.stock===0?'нет':d.stock+' '+d.unit)+'</span></div>'+
+     '<div class="kv"><span class="k">Акция до</span><span class="v">'+new Date(d.end).toLocaleDateString('ru-RU')+' · '+left(d.end)+'</span></div>'+
+     '<div class="kv"><span class="k">Обновлено</span><span class="v">'+ago(d.ts)+'</span></div>'+
+     '<div class="kv"><span class="k">Экономия</span><span class="v" style="color:var(--lime)">'+rub(d.regular-d.price)+'</span></div></div>'+
+   '<div class="dacts">'+
+     '<button class="btn cy bl" id="aScan">🔍 Скан: где ещё дешевле в радиусе</button>'+
+     '<button class="btn pri bl" id="aRadar">🎯 Поставить на радар</button>'+
+     '<div class="row"><button class="btn '+(inR?'dg':'gh')+'" id="aStore">'+(inR?'➖ Убрать магазин':'➕ Мой магазин')+'</button>'+
+       '<button class="btn gh" id="aMap">🗺 На карте</button></div>'+
+     '<button class="btn gh bl" id="aRefresh">🔄 Проверить актуальность</button>'+
+     '<button class="btn gh bl" id="aErr">⚠️ Сообщить о неверной цене</button></div>';
   showDrawer();
   $('#aScan').onclick=()=>scanSheet(d);
-  $('#aRadar').onclick=async()=>{
-    if(S.radar.length>=S.user.maxRadars){Snd.play('err');hapN('error');toast('Лимит радаров: '+S.user.maxRadars,{kind:'bad',icon:'⛔'});return}
-    if(S.radar.some(r=>(r.q||'').toLowerCase()===d.name.toLowerCase())){Snd.play('err');toast('Уже на радаре',{icon:'ℹ️'});return}
-    const item={id:'r'+now(),q:d.name,plu:d.plu,on:true,pct:S.user.radarPct,cat:d.cat,emo:d.emo};
-    S.radar.push(item);paintHeader();if(S.tab==='radar')renderRadar();Snd.play('coin');hapN('success');
-    const ok=await sync('/api/radar',{q:d.name,plu:d.plu,pct:S.user.radarPct},null,()=>{S.radar=S.radar.filter(r=>r!==item)},'Товар на радаре');
-    if(ok&&Net.live){try{const j=await Net.push('/api/radar',{q:d.name,plu:d.plu,pct:S.user.radarPct});if(j&&j.id)item.id=String(j.id)}catch(e){}}
-  };
+  $('#aRadar').onclick=async()=>{const ok=await radarAdd(d.name,d.plu,d.cat,d.emo,S.user.radarPct);
+    if(ok){Snd.play('coin');hapN('success');toast('Товар на радаре',{kind:'ok',icon:'🎯'})}};
   $('#aStore').onclick=async()=>{await toggleStore(s.id);openDeal(id)};
-  $('#aMap').onclick=()=>{closeDrawer();go('map');setTimeout(()=>{if(mapObj){mapObj.setView([s.lat,s.lon],15);markers[s.id]&&markers[s.id].openPopup()}},380)};
+  $('#aMap').onclick=()=>{closeDrawer();go('map');setTimeout(()=>{if(mapObj){mapObj.setView([s.lat,s.lon],15);if(markers[s.id])markers[s.id].openPopup()}},400)};
   $('#aRefresh').onclick=async()=>{
     if(!Net.live){toast('Доступно только в Telegram',{icon:'ℹ️'});return}
-    try{await Net.push('/api/refresh',{plu:d.plu,store:d.store});Snd.play('add');
-      toast('Запрос отправлен. Ответ придёт в чат через ~15 сек.',{kind:'ok',icon:'🔄',ms:4500})}
+    try{await Net.req('/api/refresh',{method:'POST',body:JSON.stringify({plu:d.plu,store:d.store})});
+      Snd.play('add');toast('Запрос отправлен. Ответ придёт в чат через ~15 сек.',{kind:'ok',icon:'🔄',ms:4500})}
     catch(e){Snd.play('err');toast(e.message,{kind:'bad',icon:'⚠️',ms:4500})}};
   $('#aErr').onclick=()=>{closeDrawer();reportSheet(d,s)};
   Snd.play('tap');hap();
 }
 function scanSheet(d){
-  const rows=scanMatches(d);
-  const cheapest=rows.length?rows[0].price:d.price;
-  const byChain={};rows.forEach(r=>{byChain[r.store_.chain]=(byChain[r.store_.chain]||0)+1});
-  openSheet(`<h3>🔍 Скан по радиусу</h3><p class="sub">${esc(d.name)}<br>Радиус ${S.user.radius?S.user.radius+' км':'без границ'} · найдено ${rows.length} предложений</p>
-   ${rows.length?`<div class="slist" style="margin:0">
-     ${rows.map(r=>`<div class="scanrow ${r.price<=cheapest?'best':''}">
-       <span class="si" style="width:30px;height:30px;border-radius:9px;display:grid;place-items:center;font-weight:800;background:${CH[r.store_.chain].g};color:#0B0510">${CH[r.store_.chain].s}</span>
-       <span class="sv" style="flex:1;min-width:0"><b style="display:block;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(r.store_.address)}</b>
-         <small style="font-size:10.5px;color:var(--mute)">${CH[r.store_.chain].n} · ${distTxt(r.km)} · ${r.same?'тот же товар':'похожий'} · ост ${r.stock}</small></span>
-       <span class="sp">${rub(r.price)}</span></div>`).join('')}</div>
-     <div class="banner warn" style="margin-top:12px"><em>💡</em><div>Разница с текущей карточкой: <b>${rub(Math.max(0,d.price-cheapest))}</b>.
-     «Похожий» — совпадение по названию, проверь фасовку.</div></div>`
-    :'<div class="empty"><em>🔍</em><b>В радиусе больше нигде нет</b>Расширь радиус на карте или переключись на «Весь город».</div>'}
-   <div class="row" style="margin-top:12px"><button class="btn gh" data-close>Закрыть</button><button class="btn cy" id="scanMap">🗺 Показать на карте</button></div>`);
+  const rows=scanMatches(d),cheapest=rows.length?rows[0].price:d.price;
+  openSheet('<h3>🔍 Скан по радиусу</h3><p class="sub">'+esc(d.name)+'<br>Радиус '+(S.user.radius?S.user.radius+' км':'без границ')+' · найдено '+rows.length+' предложений</p>'+
+   (rows.length?'<div class="slist" style="margin:0">'+rows.map(r=>
+     '<div class="scanrow '+(r.price<=cheapest?'best':'')+'">'+
+     '<span style="width:30px;height:30px;border-radius:9px;display:grid;place-items:center;font-weight:800;flex:0 0 auto;background:'+CH[r.st.chain].g+';color:#0B0510">'+CH[r.st.chain].s+'</span>'+
+     '<span style="flex:1;min-width:0"><b style="display:block;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(r.st.address)+'</b>'+
+     '<small style="font-size:10.5px;color:var(--mute)">'+CH[r.st.chain].n+' · '+distTxt(r.km)+' · '+(r.same?'тот же товар':'похожий')+' · ост '+r.stock+'</small></span>'+
+     '<span class="sp">'+rub(r.price)+'</span></div>').join('')+'</div>'+
+     '<div class="banner warn" style="margin-top:12px"><em>💡</em><div>Разница с текущей карточкой: <b>'+rub(Math.max(0,d.price-cheapest))+'</b>. «Похожий» — совпадение по названию, проверь фасовку.</div></div>'
+    :'<div class="empty"><em>🔍</em><b>В радиусе больше нигде нет</b>Расширь радиус на карте или переключись на «Весь город».</div>')+
+   '<div class="row" style="margin-top:12px"><button class="btn gh" data-close>Закрыть</button><button class="btn cy" id="scanMap">🗺 На карте</button></div>');
   $('#scanMap').onclick=()=>{closeSheet();S.map.chain='all';S.f.scope='city';save();go('map')};
   Snd.play('tick');
 }
+function scanPickSheet(){
+  openSheet('<h3>🔍 Скан товара</h3><p class="sub">Найди товар — покажу, где он дешевле в твоём радиусе, по обеим сетям.</p>'+
+   '<div class="search" style="margin:0"><span>🔎</span><input id="sq" placeholder="Молоко, кофе, пельмени…" autocomplete="off"></div>'+
+   '<div id="sres"></div>'+
+   '<div class="row" style="margin-top:12px"><button class="btn gh" data-close>Закрыть</button></div>');
+  const q=$('#sq'),box=$('#sres');
+  setTimeout(()=>{if(q)q.focus()},260);
+  let t;
+  q.oninput=()=>{clearTimeout(t);t=setTimeout(()=>{
+    const v=q.value.trim().toLowerCase();
+    if(v.length<2){box.innerHTML='';return}
+    const seen=new Set(),res=[];
+    S.deals.forEach(d=>{const k=d.name.toLowerCase();if(k.includes(v)&&!seen.has(d.name)){seen.add(d.name);res.push(d)}});
+    box.innerHTML=res.length?'<div class="slist">'+res.slice(0,8).map(d=>
+      '<button class="sitem" data-scan="'+d.id+'"><span class="si" style="background:linear-gradient(145deg,'+(CATG[d.cat]||CATG[17])+')">'+d.emo+'</span>'+
+      '<span class="sv"><b>'+esc(d.name)+'</b><small>от '+rub(d.price)+' · −'+d.pct+'%</small></span><span class="sk2">🔍</span></button>').join('')+'</div>'
+      :'<p class="hint">Ничего не найдено. Попробуй короче.</p>';
+    $$('[data-scan]',box).forEach(b=>b.onclick=()=>{
+      const d=S.deals.find(x=>x.id===b.dataset.scan);if(!d)return;closeSheet();scanSheet(d)});
+  },200)};
+}
 function reportSheet(d,s){
-  openSheet(`<h3>⚠️ Неверная цена</h3><p class="sub">${esc(d.name)} · ${esc(s.address)}</p>
-   <textarea id="et" placeholder="Что не так? Например: на полке 129 ₽, а в приложении 89 ₽"></textarea>
-   <div class="row" style="margin-top:12px"><button class="btn gh" data-close>Отмена</button><button class="btn hot" id="eok">Отправить</button></div>
-   <p class="hint">Обращение уйдёт владельцу и полевому тестировщику. Лимит — 10 сообщений в сутки.</p>`);
-  setTimeout(()=>$('#et').focus(),260);
-  $('#eok').onclick=async()=>{const t=($('#et').value||'').trim();
+  openSheet('<h3>⚠️ Неверная цена</h3><p class="sub">'+esc(d.name)+' · '+esc(s.address)+'</p>'+
+   '<textarea id="et" placeholder="Что не так? Например: на полке 129 ₽, а в приложении 89 ₽"></textarea>'+
+   '<div class="row" style="margin-top:12px"><button class="btn gh" data-close>Отмена</button><button class="btn hot" id="eok">Отправить</button></div>'+
+   '<p class="hint">Обращение уйдёт владельцу и полевому тестировщику. Лимит — 10 сообщений в сутки.</p>');
+  setTimeout(()=>{const t=$('#et');if(t)t.focus()},260);
+  $('#eok').onclick=async()=>{
+    const el=$('#et'),t=((el&&el.value)||'').trim();
     if(!t){Snd.play('err');toast('Опиши проблему',{kind:'bad',icon:'✍️'});return}
     closeSheet();Snd.play('add');hapN('success');
     await sync('/api/report',{plu:d.plu,store:s.id,text:t},null,null,'Отправлено. Тестировщик проверит полку.')};
@@ -780,25 +842,32 @@ function closeDrawer(){$('#scrim').classList.remove('on');$('#drawer').classList
 $('#dClose').onclick=()=>{closeDrawer();Snd.play('tap')};
 $('#scrim').onclick=()=>{closeDrawer();closeSheet()};
 try{TG&&TG.onEvent('backButtonClicked',()=>{if(sheetOpen)closeSheet();else closeDrawer()})}catch(e){}
+
+/* ═══ Шторка ═══ */
 let sheetOpen=false;
-function openSheet(html){$('#sheet').innerHTML=html;$('#sheet').classList.add('on');$('#scrim').classList.add('on');sheetOpen=true;
-  $$('[data-close]',$('#sheet')).forEach(b=>b.onclick=()=>{closeSheet();Snd.play('tap')});try{TG&&TG.BackButton&&TG.BackButton.show()}catch(e){}}
-function closeSheet(){$('#sheet').classList.remove('on');sheetOpen=false;if(!drawerOpen){$('#scrim').classList.remove('on');try{TG&&TG.BackButton&&TG.BackButton.hide()}catch(e){}}}
+function openSheet(html){
+  const s=$('#sheet');s.innerHTML=html;s.classList.add('on');$('#scrim').classList.add('on');sheetOpen=true;
+  $$('[data-close]',s).forEach(b=>b.onclick=()=>{closeSheet();Snd.play('tap')});
+  try{TG&&TG.BackButton&&TG.BackButton.show()}catch(e){}
+}
+function closeSheet(){$('#sheet').classList.remove('on');sheetOpen=false;
+  if(!drawerOpen){$('#scrim').classList.remove('on');try{TG&&TG.BackButton&&TG.BackButton.hide()}catch(e){}}}
 function thrSheet(){
-  openSheet(`<h3>🎚 Порог скидки</h3><p class="sub">Один порог на все разделы. Минимум 40%.</p>
-   <div class="crow"><label>Порог</label><input type="range" id="ts" min="40" max="99" step="1" value="${S.minPct}"><span class="val" id="tv">${S.minPct}%</span></div>
-   <div class="presets">${[40,50,60,70,80,90].map(p=>`<button class="pre ${S.minPct===p?'on':''}" data-p="${p}">${p}%</button>`).join('')}</div>
-   <div class="row" style="margin-top:14px"><button class="btn gh" data-close>Закрыть</button><button class="btn pri" id="tok">Применить</button></div>
-   <p class="hint">Под порог <b id="tc">${visibleDeals().length}</b> предложений.</p>`);
+  openSheet('<h3>🎚 Порог скидки</h3><p class="sub">Один порог на все разделы. Минимум 40%.</p>'+
+   '<div class="crow"><label>Порог</label><input type="range" id="ts" min="40" max="99" step="1" value="'+S.minPct+'"><span class="val" id="tv">'+S.minPct+'%</span></div>'+
+   '<div class="presets">'+[40,50,60,70,80,90].map(p=>'<button class="pre '+(S.minPct===p?'on':'')+'" data-p="'+p+'">'+p+'%</button>').join('')+'</div>'+
+   '<div class="row" style="margin-top:14px"><button class="btn gh" data-close>Закрыть</button><button class="btn pri" id="tok">Применить</button></div>'+
+   '<p class="hint">Под порог <b id="tc">'+visibleDeals().length+'</b> предложений.</p>');
   const r=$('#ts'),v=$('#tv');
-  const upd=()=>{v.textContent=r.value+'%';S.minPct=+r.value;paintHeader();const c=$('#tc');if(c)c.textContent=visibleDeals().length;
+  const upd=()=>{v.textContent=r.value+'%';S.minPct=+r.value;paintHeader();
+    const c=$('#tc');if(c)c.textContent=visibleDeals().length;
     $$('.pre',$('#sheet')).forEach(b=>b.classList.toggle('on',+b.dataset.p===S.minPct))};
   r.oninput=()=>{upd();Snd.play('tick')};
   $$('.pre',$('#sheet')).forEach(b=>b.onclick=()=>{r.value=b.dataset.p;upd();Snd.play('tap');hap()});
-  $('#tok').onclick=()=>{closeSheet();setThreshold(+r.value)};
+  $('#tok').onclick=()=>{const val=+r.value;closeSheet();setThreshold(val)};
 }
 
-/* ── stores ── */
+/* ═══ Магазины ═══ */
 async function toggleStore(id){
   const s=storeById(id);if(!s)return;
   const was=S.sel.has(id);
@@ -809,73 +878,76 @@ async function toggleStore(id){
   }
   paintHeader();renderCurrent();
   const ok=await sync('/api/stores/select',{id,on:!was},null,()=>{was?S.sel.add(id):S.sel.delete(id)});
-  if(ok&&was)toast('Магазин убран: '+s.address,{icon:'➖',undo:async()=>{S.sel.add(id);paintHeader();renderCurrent();await sync('/api/stores/select',{id,on:true})}});
+  if(ok!==false&&was)toast('Магазин убран: '+s.address,{icon:'➖',undo:async()=>{
+    S.sel.add(id);paintHeader();renderCurrent();await sync('/api/stores/select',{id,on:true})}});
 }
 async function addAllInRadius(){
   const cand=S.stores.filter(s=>inRadius(s)&&['active','expected'].includes(s.status)&&!S.sel.has(s.id)).sort((a,b)=>kmTo(a)-kmTo(b));
   if(!cand.length){Snd.play('err');toast('В радиусе нет новых магазинов',{icon:'ℹ️'});return}
   const room=S.user.maxStores-S.sel.size;
   if(room<=0){Snd.play('err');hapN('error');toast('Лимит тарифа исчерпан',{kind:'bad',icon:'⛔'});return}
-  const take=cand.slice(0,room),prev=new Set(S.sel);take.forEach(s=>S.sel.add(s.id));
-  paintHeader();renderCurrent();Snd.play('coin');hapN('success');
-  const ok=await sync('/api/stores/bulk',{ids:take.map(s=>s.id),mode:'add'},null,()=>{S.sel=prev},`Добавлено ${take.length} магазинов`);
-  if(ok)toast(`Добавлено ${take.length} магазинов`,{kind:'ok',icon:'🏪',undo:async()=>{S.sel=prev;paintHeader();renderCurrent();
+  const take=cand.slice(0,room),prev=new Set(S.sel);
+  take.forEach(s=>S.sel.add(s.id));paintHeader();renderCurrent();Snd.play('coin');hapN('success');
+  const ok=await sync('/api/stores/bulk',{ids:take.map(s=>s.id),mode:'add'},null,()=>{S.sel=prev},'Добавлено '+take.length+' магазинов');
+  if(ok!==false)toast('Добавлено '+take.length+' магазинов',{kind:'ok',icon:'🏪',undo:async()=>{
+    S.sel=prev;paintHeader();renderCurrent();
     for(const s of take)await sync('/api/stores/select',{id:s.id,on:false})}});
 }
 async function clearStores(){
   if(!S.sel.size){Snd.play('err');return}
-  const prev=new Set(S.sel),n=S.sel.size;S.sel.clear();paintHeader();renderCurrent();Snd.play('del');hap('medium');
+  const prev=new Set(S.sel),n=S.sel.size;
+  S.sel.clear();paintHeader();renderCurrent();Snd.play('del');hap('medium');
   const ok=await sync('/api/stores/bulk',{mode:'clear'},null,()=>{S.sel=prev});
-  if(ok)toast(`Убрано магазинов: ${n}`,{icon:'🗑',undo:async()=>{S.sel=prev;paintHeader();renderCurrent();
-    await sync('/api/stores/bulk',{ids:[...prev],mode:'add'})}});
+  if(ok!==false)toast('Убрано магазинов: '+n,{icon:'🗑',undo:async()=>{
+    S.sel=prev;paintHeader();renderCurrent();await sync('/api/stores/bulk',{ids:[...prev],mode:'add'})}});
 }
 
-/* ── map ── */
+/* ═══ Карта ═══ */
 let mapObj=null,markers={},circle=null,meMk=null;
 function renderMap(){
   const p=$('#p-map'),u=S.user,m=S.map;
   if(S.loading){p.innerHTML=skeletons(4);return}
   const near=S.stores.filter(s=>inRadius(s)&&(m.chain==='all'||s.chain===m.chain)&&(m.status==='all'||s.status===m.status)&&(!m.onlySel||S.sel.has(s.id)))
     .sort((a,b)=>kmTo(a)-kmTo(b));
-  p.innerHTML=netBanner()+`
-   <div class="mapwrap"><div id="map"></div>
-     <div class="mapover"><span class="mtag">🏪 <b>${S.sel.size}</b> / ${u.maxStores}</span>
-       <span class="mtag">📍 ${u.radius?u.radius+' км':'без границ'} · ${near.length} точек</span></div></div>
-   <div class="sec"><h2>Управление картой</h2><span class="ln"></span>
-     <button class="btn sm ${m.view==='map'?'pri':'gh'}" id="vw">${m.view==='map'?'📋 Списком':'🗺 Картой'}</button></div>
-   <div class="card ctrl">
-     <div class="crow"><label>Радиус</label><input type="range" id="mr" min="1" max="15" step="1" value="${u.radius||15}"><span class="val" id="mrv">${u.radius?u.radius+' км':'∞'}</span></div>
-     <div class="presets" style="margin:0">${[1,2,3,5,10].map(k=>`<button class="pre ${u.radius===k?'on':''}" data-r="${k}">${k} км</button>`).join('')}
-       <button class="pre ${!u.radius?'on':''}" data-r="0">∞</button></div>
-     <div class="crow"><label>Сеть</label><select id="mc"><option value="all"${m.chain==='all'?' selected':''}>Все сети</option>
-       <option value="x5"${m.chain==='x5'?' selected':''}>🟣 Пятёрочка</option><option value="mg"${m.chain==='mg'?' selected':''}>🔴 Магнит</option></select></div>
-     <div class="crow"><label>Статус</label><select id="ms">${[['all','Любой'],['active','🟢 Активные'],['expected','🟡 Ожидающие'],['alarm','⏰ Будильники']]
-       .map(([v,t])=>`<option value="${v}"${m.status===v?' selected':''}>${t}</option>`).join('')}</select></div>
-     <div class="crow"><label>Подложка</label><select id="mt">${[['dark','Тёмная'],['light','Светлая'],['sat','Спутник']]
-       .map(([v,t])=>`<option value="${v}"${m.style===v?' selected':''}>${t}</option>`).join('')}</select></div>
-     <div class="crow"><label>Только мои</label><span style="flex:1"></span><button class="sw ${m.onlySel?'on':''}" id="mo"></button></div>
-     <div class="crow"><label>Авто-выбор</label><span style="flex:1"></span><button class="sw ${m.auto?'on':''}" id="ma"></button></div>
-     <div class="crow"><label>Замок центра</label><span style="flex:1"></span><button class="sw ${m.lock?'on':''}" id="ml"></button></div>
-     <div class="row" style="margin-top:2px"><button class="btn cy sm" id="geo">📍 Моё гео</button><button class="btn pri sm" id="addr">🏪 Всё в радиусе</button></div>
-     <div class="row"><button class="btn gh sm" id="fit">🎯 Показать все</button><button class="btn dg sm" id="clr">🗑 Очистить</button></div>
-     <p class="hint" style="margin:0">Тащи бирюзовую точку — центр радиуса. Тап по маркеру включает магазин. Снятие — не чаще 1 раза в 24 ч.</p></div>
-   <div class="sec"><h2>Точки рядом · ${near.length}</h2><span class="ln"></span></div>
-   <div class="slist">${near.length?near.map(s=>storeRow(s)).join(''):'<div class="empty"><em>📍</em><b>В радиусе пусто</b>Увеличь радиус или передвинь центр.</div>'}</div>
-   <div class="sec"><h2>Мои магазины · ${S.sel.size}</h2><span class="ln"></span></div>
-   <div class="slist">${S.sel.size?[...S.sel].map(storeById).filter(Boolean).sort((a,b)=>kmTo(a)-kmTo(b)).map(s=>storeRow(s)).join(''):
-     '<div class="empty" style="padding:22px"><em>🏪</em><b>Пока ни одного</b>Отметь точки на карте или нажми «Всё в радиусе».</div>'}</div>`;
+  p.innerHTML=netBanner()+
+   '<div class="mapwrap"><div id="map"></div><div class="mapover">'+
+     '<span class="mtag">🏪 <b>'+S.sel.size+'</b> / '+u.maxStores+'</span>'+
+     '<span class="mtag">📍 '+(u.radius?u.radius+' км':'без границ')+' · '+near.length+' точек</span></div></div>'+
+   '<div class="sec"><h2>Управление картой</h2><span class="ln"></span>'+
+     '<button class="btn sm '+(m.view==='map'?'pri':'gh')+'" id="vw">'+(m.view==='map'?'📋 Списком':'🗺 Картой')+'</button></div>'+
+   '<div class="card ctrl">'+
+     '<div class="crow"><label>Радиус</label><input type="range" id="mr" min="1" max="15" step="1" value="'+(u.radius||15)+'"><span class="val" id="mrv">'+(u.radius?u.radius+' км':'∞')+'</span></div>'+
+     '<div class="presets" style="margin:0">'+[1,2,3,5,10].map(k=>'<button class="pre '+(u.radius===k?'on':'')+'" data-r="'+k+'">'+k+' км</button>').join('')+
+       '<button class="pre '+(!u.radius?'on':'')+'" data-r="0">∞</button></div>'+
+     '<div class="crow"><label>Сеть</label><select id="mc">'+[['all','Все сети'],['x5','🟣 Пятёрочка'],['mg','🔴 Магнит']]
+       .map(o=>'<option value="'+o[0]+'"'+(m.chain===o[0]?' selected':'')+'>'+o[1]+'</option>').join('')+'</select></div>'+
+     '<div class="crow"><label>Статус</label><select id="ms">'+[['all','Любой'],['active','🟢 Активные'],['expected','🟡 Ожидающие'],['alarm','⏰ Будильники']]
+       .map(o=>'<option value="'+o[0]+'"'+(m.status===o[0]?' selected':'')+'>'+o[1]+'</option>').join('')+'</select></div>'+
+     '<div class="crow"><label>Подложка</label><select id="mt">'+[['dark','Тёмная'],['light','Светлая'],['sat','Спутник']]
+       .map(o=>'<option value="'+o[0]+'"'+(m.style===o[0]?' selected':'')+'>'+o[1]+'</option>').join('')+'</select></div>'+
+     '<div class="crow"><label>Только мои</label><span style="flex:1"></span><button class="sw '+(m.onlySel?'on':'')+'" id="mo" aria-label="Только выбранные"></button></div>'+
+     '<div class="crow"><label>Авто-выбор</label><span style="flex:1"></span><button class="sw '+(m.auto?'on':'')+'" id="ma" aria-label="Автовыбор"></button></div>'+
+     '<div class="crow"><label>Замок центра</label><span style="flex:1"></span><button class="sw '+(m.lock?'on':'')+'" id="ml" aria-label="Замок центра"></button></div>'+
+     '<div class="row" style="margin-top:2px"><button class="btn cy sm" id="geo">📍 Моё гео</button><button class="btn pri sm" id="addr">🏪 Всё в радиусе</button></div>'+
+     '<div class="row"><button class="btn gh sm" id="fit">🎯 Показать все</button><button class="btn dg sm" id="clr">🗑 Очистить</button></div>'+
+     '<p class="hint" style="margin:0">Тащи бирюзовую точку — центр радиуса. Тап по маркеру включает магазин. Снятие — не чаще 1 раза в 24 ч.</p></div>'+
+   '<div class="sec"><h2>Точки рядом · '+near.length+'</h2><span class="ln"></span></div>'+
+   '<div class="slist">'+(near.length?near.map(storeRow).join(''):'<div class="empty"><em>📍</em><b>В радиусе пусто</b>Увеличь радиус или передвинь центр.</div>')+'</div>'+
+   '<div class="sec"><h2>Мои магазины · '+S.sel.size+'</h2><span class="ln"></span></div>'+
+   '<div class="slist">'+(S.sel.size?[...S.sel].map(storeById).filter(Boolean).sort((a,b)=>kmTo(a)-kmTo(b)).map(storeRow).join(''):
+     '<div class="empty" style="padding:22px"><em>🏪</em><b>Пока ни одного</b>Отметь точки на карте или нажми «Всё в радиусе».</div>')+'</div>';
   wireMap(near);
   if(m.view==='map')initMap();
-  else{$('.mapwrap',p).innerHTML='<div class="mapfail"><div><div style="font-size:38px;margin-bottom:8px">📋</div>Режим списка.<br>Все точки ниже — тап включает магазин.</div></div>';mapObj=null}
+  else{const w=$('.mapwrap',p);if(w)w.innerHTML='<div class="mapfail"><div><div style="font-size:38px;margin-bottom:8px">📋</div>Режим списка.<br>Все точки ниже — тап включает магазин.</div></div>';mapObj=null}
 }
 function storeRow(s){
   const on=S.sel.has(s.id);
   const st={active:['🟢','var(--ok)'],expected:['🟡','var(--amber)'],alarm:['⏰','var(--amber)'],broken:['💥','var(--crimson)']}[s.status]||['⚪','var(--mute)'];
   const cnt=S.deals.filter(d=>d.store===s.id&&d.pct>=S.minPct).length;
-  return `<button class="sitem ${on?'on':''}" data-store="${esc(s.id)}">
-    <span class="si" style="background:${CH[s.chain].g};color:#0B0510">${CH[s.chain].s}</span>
-    <span class="sv"><b>${esc(s.address)}</b><small>${CH[s.chain].n} · ${ST[s.type]||s.type} · <span style="color:${st[1]}">${st[0]}</span> · ${cnt} скидок</small></span>
-    <span class="sk2">${distTxt(kmTo(s))}</span><span class="ck">✓</span></button>`;
+  return '<button class="sitem '+(on?'on':'')+'" data-store="'+esc(s.id)+'">'+
+    '<span class="si" style="background:'+CH[s.chain].g+';color:#0B0510">'+CH[s.chain].s+'</span>'+
+    '<span class="sv"><b>'+esc(s.address)+'</b><small>'+CH[s.chain].n+' · '+(ST[s.type]||s.type)+' · <span style="color:'+st[1]+'">'+st[0]+'</span> · '+cnt+' скидок</small></span>'+
+    '<span class="sk2">'+distTxt(kmTo(s))+'</span><span class="ck">✓</span></button>';
 }
 function wireMap(near){
   const p=$('#p-map'),r=$('#mr',p),v=$('#mrv',p);
@@ -897,22 +969,22 @@ function wireMap(near){
     if(S.user.geo)b.extend([S.user.geo.lat,S.user.geo.lon]);mapObj.fitBounds(b.pad(.2));Snd.play('tick')}};
   $('#geo',p).onclick=useGeo;
   $$('[data-store]',p).forEach(b=>b.onclick=()=>toggleStore(b.dataset.store));
-  const rt=$('#retry',p);if(rt)rt.onclick=()=>reload();
-  $$('[data-goto]',p).forEach(b=>b.onclick=()=>go(b.dataset.goto));
+  bindCommon(p);
 }
 async function autoPick(){
   const room=S.user.maxStores-S.sel.size;if(room<=0)return;
   const take=S.stores.filter(s=>inRadius(s)&&['active','expected'].includes(s.status)&&!S.sel.has(s.id))
     .sort((a,b)=>kmTo(a)-kmTo(b)).slice(0,room);
-  take.forEach(s=>S.sel.add(s.id));paintHeader();
-  await sync('/api/stores/bulk',{ids:take.map(s=>s.id),mode:'add'});
+  if(!take.length)return;
+  const prev=new Set(S.sel);take.forEach(s=>S.sel.add(s.id));paintHeader();
+  await sync('/api/stores/bulk',{ids:take.map(s=>s.id),mode:'add'},null,()=>{S.sel=prev});
 }
 function useGeo(){
   if(!navigator.geolocation){Snd.play('err');toast('Геолокация недоступна — тащи точку вручную',{kind:'bad',icon:'📍'});return}
   toast('Определяю позицию…',{icon:'📡',ms:1400});
   navigator.geolocation.getCurrentPosition(async pos=>{
-    S.user.geo={lat:pos.coords.latitude,lon:pos.coords.longitude};renderMap();paintHeader();
-    Snd.play('coin');hapN('success');
+    S.user.geo={lat:pos.coords.latitude,lon:pos.coords.longitude};
+    renderCurrent();paintHeader();Snd.play('coin');hapN('success');
     await sync('/api/prefs',{lat:S.user.geo.lat,lon:S.user.geo.lon},null,null,'Позиция сохранена');
     if(mapObj)mapObj.setView([S.user.geo.lat,S.user.geo.lon],14);
   },()=>{Snd.play('err');hapN('error');toast('Нет доступа к гео. Передвинь бирюзовую точку.',{kind:'bad',icon:'🚫'})},
@@ -927,189 +999,224 @@ function initMap(){
   if(mapObj){try{mapObj.remove()}catch(e){}mapObj=null;markers={}}
   const g=S.user.geo||{lat:55.752,lon:37.617};
   mapObj=L.map(host,{zoomControl:true,preferCanvas:true}).setView([g.lat,g.lon],S.user.radius?13:11);
-  const [u,a]=TILES[S.map.style]||TILES.dark;
-  L.tileLayer(u,{maxZoom:19,attribution:a,subdomains:'abcd'}).addTo(mapObj);
-  circle=L.circle([g.lat,g.lon],{radius:(S.user.radius||15)*1000,color:'#B8FF3C',weight:2,opacity:.85,fillColor:'#B8FF3C',fillOpacity:.07,dashArray:'6 7'}).addTo(mapObj);
-  meMk=L.marker([g.lat,g.lon],{draggable:!S.map.lock,icon:L.divIcon({className:'',html:'<div class="me"></div>',iconSize:[20,20],iconAnchor:[10,10]}),zIndexOffset:900}).addTo(mapObj);
+  const t=TILES[S.map.style]||TILES.dark;
+  L.tileLayer(t[0],{maxZoom:19,attribution:t[1],subdomains:'abcd'}).addTo(mapObj);
+  circle=L.circle([g.lat,g.lon],{radius:(S.user.radius||15)*1000,color:'#B8FF3C',weight:2,opacity:.85,
+    fillColor:'#B8FF3C',fillOpacity:.07,dashArray:'6 7'}).addTo(mapObj);
+  meMk=L.marker([g.lat,g.lon],{draggable:!S.map.lock,zIndexOffset:900,
+    icon:L.divIcon({className:'',html:'<div class="me"></div>',iconSize:[20,20],iconAnchor:[10,10]})}).addTo(mapObj);
   meMk.on('drag',e=>circle.setLatLng(e.target.getLatLng()));
-  meMk.on('dragend',async e=>{const ll=e.target.getLatLng();S.user.geo={lat:ll.lat,lon:ll.lng};Snd.play('tick');hap();
-    if(S.map.auto)await autoPick();renderMap();paintHeader();await sync('/api/prefs',{lat:ll.lat,lon:ll.lng})});
+  meMk.on('dragend',async e=>{const ll=e.target.getLatLng();S.user.geo={lat:ll.lat,lon:ll.lng};
+    Snd.play('tick');hap();if(S.map.auto)await autoPick();renderMap();paintHeader();
+    await sync('/api/prefs',{lat:ll.lat,lon:ll.lng})});
   S.stores.forEach(s=>{
     const on=S.sel.has(s.id);
-    const dim=(S.map.chain!=='all'&&s.chain!==S.map.chain)||(S.map.status!=='all'&&s.status!==S.map.status);
     if(S.map.onlySel&&!on)return;
+    const dim=(S.map.chain!=='all'&&s.chain!==S.map.chain)||(S.map.status!=='all'&&s.status!==S.map.status);
     const mk=L.marker([s.lat,s.lon],{icon:L.divIcon({className:'',
-      html:`<div class="mk ${s.chain} ${on?'sel':''} ${dim?'dim':''}"><i>${CH[s.chain].s}</i></div>`,iconSize:[26,26],iconAnchor:[13,24]})}).addTo(mapObj);
+      html:'<div class="mk '+s.chain+' '+(on?'sel':'')+' '+(dim?'dim':'')+'"><i>'+CH[s.chain].s+'</i></div>',
+      iconSize:[26,26],iconAnchor:[13,24]})}).addTo(mapObj);
     const cnt=S.deals.filter(d=>d.store===s.id&&d.pct>=S.minPct).length;
-    mk.bindPopup(`<b>${esc(s.address)}</b><br><span style="color:${CH[s.chain].c}">${CH[s.chain].n}</span> · ${ST[s.type]||s.type}<br>
-      ${distTxt(kmTo(s))} · ${cnt} скидок ≥${S.minPct}%<br>
-      <button class="btn sm ${on?'dg':'pri'}" style="margin-top:8px;width:100%" onclick="window.__tg('${esc(s.id)}')">${on?'➖ Убрать':'➕ В мои'}</button>`);
+    mk.bindPopup('<b>'+esc(s.address)+'</b><br><span style="color:'+CH[s.chain].c+'">'+CH[s.chain].n+'</span> · '+(ST[s.type]||s.type)+'<br>'+
+      distTxt(kmTo(s))+' · '+cnt+' скидок ≥'+S.minPct+'%<br>'+
+      '<button class="btn sm '+(on?'dg':'pri')+'" style="margin-top:8px;width:100%" onclick="window.__tg(\''+esc(s.id)+'\')">'+(on?'➖ Убрать':'➕ В мои')+'</button>');
     markers[s.id]=mk;
   });
-  setTimeout(()=>{try{mapObj.invalidateSize()}catch(e){}},220);
+  setTimeout(()=>{try{mapObj.invalidateSize()}catch(e){}},240);
 }
 window.__tg=id=>{toggleStore(id);if(mapObj&&markers[id])markers[id].closePopup()};
 
-/* ── radar ── */
+/* ═══ Радар ═══ */
 let drag=null;
 function renderRadar(){
-  const p=$('#p-radar');if(S.loading){p.innerHTML=skeletons(4);return}
+  const p=$('#p-radar');
+  if(S.loading){p.innerHTML=skeletons(4);return}
   const rows=S.radar.map(r=>({r,st:radarStats(r)}));
   const hits=rows.filter(x=>x.r.on&&x.st&&x.st.drop>=(x.r.pct||S.user.radarPct)).length;
-  p.innerHTML=netBanner()+`
-   <div class="card" style="background:linear-gradient(140deg,#12303A,#1A0F23);border-color:rgba(53,224,240,.28)">
-     <div style="display:flex;align-items:center;gap:12px">
-       <div style="width:44px;height:44px;border-radius:14px;display:grid;place-items:center;font-size:22px;background:linear-gradient(140deg,var(--cyan),#5AA8FF);color:var(--cyanInk)">🎯</div>
-       <div style="flex:1;min-width:0"><b style="font-family:Unbounded;font-size:15px">Радар товаров</b>
-         <div class="muted" style="font-size:11.5px">Пуш в чат при снижении цены.</div></div>
-       <div style="text-align:right"><b style="font-family:Unbounded;font-size:20px;color:var(--cyan)">${hits}</b>
-         <div class="muted" style="font-size:9px;text-transform:uppercase">сработок</div></div></div>
-     <div class="crow" style="margin-top:12px"><label>% реагирования</label>
-       <input type="range" id="rp" min="1" max="50" step="1" value="${S.user.radarPct}"><span class="val" id="rpv">${S.user.radarPct}%</span></div>
-     <p class="hint" style="margin:4px 0 0">Общий порог для новых товаров. У каждого можно задать свой.</p></div>
-   <div class="sec"><h2>${S.radar.length} / ${S.user.maxRadars} товаров</h2><span class="ln"></span>
-     <button class="btn sm ${S.rBulkMode?'pri':'gh'}" id="rbT">${S.rBulkMode?'✓ Готово':'☑ Выбрать'}</button></div>
-   <div class="search"><span>➕</span><input id="rq" placeholder="Найти товар для слежки…" autocomplete="off"></div>
-   <div id="rsearch"></div>
-   <div class="rlist" id="rlist">${rows.length?rows.map(({r,st})=>radarRow(r,st)).join(''):
-     '<div class="empty"><em>🎯</em><b>Радар пуст</b>Найди товар выше или добавь из карточки скидки.</div>'}</div>
-   ${S.rBulkMode?`<div class="bulkbar"><b>${S.rBulk.size} выбрано</b>
-     <button class="btn sm cy" id="rbOn" ${S.rBulk.size?'':'disabled'}>🔔 Вкл</button>
-     <button class="btn sm gh" id="rbOff" ${S.rBulk.size?'':'disabled'}>🔕 Выкл</button>
-     <button class="btn sm dg" id="rbDel" ${S.rBulk.size?'':'disabled'}>🗑</button></div>`:''}
-   <p class="hint">Тащи ⠿ чтобы поменять порядок. Удаление можно отменить.</p>`;
+  p.innerHTML=netBanner()+
+   '<div class="card" style="background:linear-gradient(140deg,#12303A,#1A0F23);border-color:rgba(53,224,240,.28)">'+
+     '<div style="display:flex;align-items:center;gap:12px">'+
+       '<div style="width:44px;height:44px;border-radius:14px;display:grid;place-items:center;font-size:22px;background:linear-gradient(140deg,var(--cyan),#5AA8FF);color:var(--cyanInk)">🎯</div>'+
+       '<div style="flex:1;min-width:0"><b style="font-family:Unbounded;font-size:15px">Радар товаров</b>'+
+         '<div class="muted" style="font-size:11.5px">Пуш в чат при снижении цены.</div></div>'+
+       '<div style="text-align:right"><b style="font-family:Unbounded;font-size:20px;color:var(--cyan)">'+hits+'</b>'+
+         '<div class="muted" style="font-size:9px;text-transform:uppercase">сработок</div></div></div>'+
+     '<div class="crow" style="margin-top:12px"><label>% реагирования</label>'+
+       '<input type="range" id="rp" min="1" max="50" step="1" value="'+S.user.radarPct+'"><span class="val" id="rpv">'+S.user.radarPct+'%</span></div>'+
+     '<p class="hint" style="margin:4px 0 0">Общий порог для новых товаров. У каждого можно задать свой.</p></div>'+
+   '<div class="sec"><h2>'+S.radar.length+' / '+S.user.maxRadars+' товаров</h2><span class="ln"></span>'+
+     '<button class="btn sm '+(S.rBulkMode?'pri':'gh')+'" id="rbT">'+(S.rBulkMode?'✓ Готово':'☑ Выбрать')+'</button></div>'+
+   '<div class="search"><span>➕</span><input id="rq" placeholder="Найти товар для слежки…" autocomplete="off"></div>'+
+   '<div id="rsearch"></div>'+
+   '<div class="rlist" id="rlist">'+(rows.length?rows.map(x=>radarRow(x.r,x.st)).join(''):
+     '<div class="empty"><em>🎯</em><b>Радар пуст</b>Найди товар выше или добавь из карточки скидки.</div>')+'</div>'+
+   (S.rBulkMode?'<div class="bulkbar"><b>'+S.rBulk.size+' выбрано</b>'+
+     '<button class="btn sm cy" id="rbOn" '+(S.rBulk.size?'':'disabled')+'>🔔 Вкл</button>'+
+     '<button class="btn sm gh" id="rbOff" '+(S.rBulk.size?'':'disabled')+'>🔕 Выкл</button>'+
+     '<button class="btn sm dg" id="rbDel" '+(S.rBulk.size?'':'disabled')+'>🗑</button></div>':'')+
+   '<p class="hint">Тащи ⠿ чтобы поменять порядок. Удаление можно отменить.</p>';
   wireRadar();
 }
 function radarRow(r,st){
   const sel=S.rBulk.has(r.id);
-  return `<div class="ritem ${r.on?'':'off'} ${sel?'sel':''}" data-r="${esc(r.id)}">
-    ${S.rBulkMode?`<button class="ck" style="${sel?'background:var(--lime);border-color:var(--lime);color:var(--limeInk)':''}" data-rpick="${esc(r.id)}">✓</button>`:`<span class="hnd" data-hnd="${esc(r.id)}">⠿</span>`}
-    <div class="thumb" style="width:44px;height:44px;font-size:21px;border-radius:13px;background:linear-gradient(145deg,${CATG[r.cat]||CATG[17]})"><span>${r.emo||'🛒'}</span></div>
-    <div class="rbody" data-ropen="${esc(r.id)}"><b>${esc(r.q)}</b>
-      <div class="rmeta">${st?`<span class="rprice">${rub(st.price)}</span>
-        ${st.drop>0?`<span class="drop">↓ ${st.drop}%</span>`:st.drop<0?`<span class="drop up">↑ ${-st.drop}%</span>`:''}
-        <span>· ${st.n} магазин${st.n===1?'':'ов'}</span>`:'<span class="muted">ждём данных</span>'}<span>· порог ${r.pct}%</span></div></div>
-    ${st?spark(st.hist,64,24):''}
-    <button class="sw ${r.on?'on':''}" data-ron="${esc(r.id)}"></button></div>`;
+  return '<div class="ritem '+(r.on?'':'off')+' '+(sel?'sel':'')+'" data-r="'+esc(r.id)+'">'+
+    (S.rBulkMode?'<button class="ck" style="'+(sel?'background:var(--lime);border-color:var(--lime);color:var(--limeInk)':'')+'" data-rpick="'+esc(r.id)+'">✓</button>'
+                :'<span class="hnd" data-hnd="'+esc(r.id)+'">⠿</span>')+
+    '<div class="thumb" style="width:44px;height:44px;font-size:21px;border-radius:13px;background:linear-gradient(145deg,'+(CATG[r.cat]||CATG[17])+')"><span>'+(r.emo||'🛒')+'</span></div>'+
+    '<div class="rbody" data-ropen="'+esc(r.id)+'"><b>'+esc(r.q)+'</b><div class="rmeta">'+
+      (st?'<span class="rprice">'+rub(st.price)+'</span>'+
+        (st.drop>0?'<span class="drop">↓ '+st.drop+'%</span>':st.drop<0?'<span class="drop up">↑ '+(-st.drop)+'%</span>':'')+
+        '<span>· '+st.n+' магазин'+(st.n===1?'':'ов')+'</span>':'<span class="muted">ждём данных</span>')+
+      '<span>· порог '+r.pct+'%</span></div></div>'+
+    (st?spark(st.hist,64,24):'')+
+    '<button class="sw '+(r.on?'on':'')+'" data-ron="'+esc(r.id)+'" aria-label="Слежка"></button></div>';
 }
 function wireRadar(){
   const p=$('#p-radar'),rp=$('#rp',p),rv=$('#rpv',p);
   rp.oninput=()=>{S.user.radarPct=+rp.value;rv.textContent=rp.value+'%';Snd.play('tick')};
   rp.onchange=async()=>{await sync('/api/prefs',{radarPct:S.user.radarPct},null,null,'Порог радара: '+S.user.radarPct+'%')};
   $('#rbT',p).onclick=()=>{S.rBulkMode=!S.rBulkMode;S.rBulk.clear();renderRadar();Snd.play('tap');hap()};
-  const q=$('#rq',p),box=$('#rsearch',p);let t;
+  const q=$('#rq',p),box=$('#rsearch',p);
+  let t;
   q.oninput=()=>{clearTimeout(t);t=setTimeout(()=>{
-    const v=q.value.trim().toLowerCase();if(v.length<2){box.innerHTML='';return}
+    const v=q.value.trim().toLowerCase();
+    if(v.length<2){box.innerHTML='';return}
     const seen=new Set(),res=[];
     S.deals.forEach(d=>{const k=d.name.toLowerCase();if(k.includes(v)&&!seen.has(d.name)){seen.add(d.name);res.push(d)}});
-    box.innerHTML=res.length?`<div class="slist" style="margin:0 0 12px">${res.slice(0,6).map(d=>
-      `<button class="sitem" data-add="${esc(d.name)}" data-cat="${d.cat}" data-emo="${d.emo}" data-plu="${d.plu}">
-        <span class="si" style="background:linear-gradient(145deg,${CATG[d.cat]})">${d.emo}</span>
-        <span class="sv"><b>${esc(d.name)}</b><small>от ${rub(d.price)} · −${d.pct}%</small></span><span class="sk2">＋</span></button>`).join('')}</div>`
+    box.innerHTML=res.length?'<div class="slist" style="margin:0 0 12px">'+res.slice(0,6).map(d=>
+      '<button class="sitem" data-add="'+d.id+'"><span class="si" style="background:linear-gradient(145deg,'+(CATG[d.cat]||CATG[17])+')">'+d.emo+'</span>'+
+      '<span class="sv"><b>'+esc(d.name)+'</b><small>от '+rub(d.price)+' · −'+d.pct+'%</small></span><span class="sk2">＋</span></button>').join('')+'</div>'
       :'<p class="hint" style="margin:0 0 10px">Ничего не найдено. Попробуй короче: «молоко», «кофе».</p>';
     $$('[data-add]',box).forEach(b=>b.onclick=async()=>{
-      if(S.radar.length>=S.user.maxRadars){Snd.play('err');hapN('error');toast('Лимит радаров: '+S.user.maxRadars,{kind:'bad',icon:'⛔'});return}
-      const nm=b.dataset.add;
-      if(S.radar.some(r=>(r.q||'').toLowerCase()===nm.toLowerCase())){Snd.play('err');toast('Уже на радаре',{icon:'ℹ️'});return}
-      const item={id:'r'+now(),q:nm,plu:b.dataset.plu,on:true,pct:S.user.radarPct,cat:+b.dataset.cat,emo:b.dataset.emo};
-      S.radar.push(item);q.value='';box.innerHTML='';renderRadar();paintHeader();Snd.play('coin');hapN('success');
-      const ok=await sync('/api/radar',{q:nm,plu:item.plu,pct:item.pct},null,()=>{S.radar=S.radar.filter(r=>r!==item)},'Товар на радаре');
-      if(ok&&Net.live){try{const j=await Net.push('/api/radar',{q:nm,plu:item.plu,pct:item.pct});if(j&&j.id)item.id=String(j.id)}catch(e){}}
+      const d=S.deals.find(x=>x.id===b.dataset.add);if(!d)return;
+      const ok=await radarAdd(d.name,d.plu,d.cat,d.emo,S.user.radarPct);
+      if(ok){q.value='';box.innerHTML='';renderRadar();Snd.play('coin');hapN('success');toast('Товар на радаре',{kind:'ok',icon:'🎯'})}
     });
   },200)};
   $$('[data-ron]',p).forEach(b=>b.onclick=async()=>{
-    const r=S.radar.find(x=>x.id===b.dataset.ron),was=r.on;r.on=!r.on;renderRadar();paintHeader();Snd.play(r.on?'add':'del');hap();
+    const r=S.radar.find(x=>x.id===b.dataset.ron);if(!r)return;
+    const was=r.on;r.on=!r.on;renderRadar();paintHeader();Snd.play(r.on?'add':'del');hap();
     await sync('/api/radar',{id:r.id,on:r.on},null,()=>{r.on=was})});
-  $$('[data-rpick]',p).forEach(b=>b.onclick=()=>{const id=b.dataset.rpick;S.rBulk.has(id)?S.rBulk.delete(id):S.rBulk.add(id);renderRadar();Snd.play('tick')});
-  $$('[data-ropen]',p).forEach(b=>b.onclick=()=>{if(S.rBulkMode){const id=b.dataset.ropen;S.rBulk.has(id)?S.rBulk.delete(id):S.rBulk.add(id);renderRadar();Snd.play('tick');return}radarSheet(b.dataset.ropen)});
+  $$('[data-rpick]',p).forEach(b=>b.onclick=()=>{const id=b.dataset.rpick;
+    S.rBulk.has(id)?S.rBulk.delete(id):S.rBulk.add(id);renderRadar();Snd.play('tick')});
+  $$('[data-ropen]',p).forEach(b=>b.onclick=()=>{
+    const id=b.dataset.ropen;
+    if(S.rBulkMode){S.rBulk.has(id)?S.rBulk.delete(id):S.rBulk.add(id);renderRadar();Snd.play('tick');return}
+    radarSheet(id)});
   const on=$('#rbOn',p),off=$('#rbOff',p),del=$('#rbDel',p);
-  if(on)on.onclick=async()=>{const ids=[...S.rBulk];for(const id of ids){const r=S.radar.find(x=>x.id===id);if(r){r.on=true;await sync('/api/radar',{id,on:true})}}
+  if(on)on.onclick=async()=>{for(const id of [...S.rBulk]){const r=S.radar.find(x=>x.id===id);
+      if(r){r.on=true;await sync('/api/radar',{id,on:true})}}
     S.rBulk.clear();S.rBulkMode=false;renderRadar();paintHeader();Snd.play('add');toast('Включено',{icon:'🔔'})};
-  if(off)off.onclick=async()=>{const ids=[...S.rBulk];for(const id of ids){const r=S.radar.find(x=>x.id===id);if(r){r.on=false;await sync('/api/radar',{id,on:false})}}
+  if(off)off.onclick=async()=>{for(const id of [...S.rBulk]){const r=S.radar.find(x=>x.id===id);
+      if(r){r.on=false;await sync('/api/radar',{id,on:false})}}
     S.rBulk.clear();S.rBulkMode=false;renderRadar();paintHeader();Snd.play('del');toast('Выключено',{icon:'🔕'})};
-  if(del)del.onclick=async()=>{const backup=S.radar.slice(),ids=[...S.rBulk];
-    S.radar=S.radar.filter(r=>!S.rBulk.has(r.id));S.rBulk.clear();S.rBulkMode=false;renderRadar();paintHeader();Snd.play('del');hapN('warning');
+  if(del)del.onclick=async()=>{
+    const backup=S.radar.slice(),ids=[...S.rBulk];
+    S.radar=S.radar.filter(r=>!S.rBulk.has(r.id));S.rBulk.clear();S.rBulkMode=false;
+    renderRadar();paintHeader();Snd.play('del');hapN('warning');
     for(const id of ids)await sync('/api/radar/'+encodeURIComponent(id),null,'DELETE');
-    toast(`Удалено товаров: ${ids.length}`,{icon:'🗑',undo:async()=>{S.radar=backup;renderRadar();paintHeader();
-      for(const r of backup)if(!ids.includes(r.id))continue;else await sync('/api/radar',{q:r.q,plu:r.plu,pct:r.pct})}})};
+    toast('Удалено товаров: '+ids.length,{icon:'🗑',undo:async()=>{
+      S.radar=backup;renderRadar();paintHeader();
+      for(const r of backup)if(ids.includes(r.id))await sync('/api/radar',{q:r.q,plu:r.plu,pct:r.pct})}})};
   $$('[data-hnd]',p).forEach(h=>h.addEventListener('pointerdown',e=>startDrag(e,h.dataset.hnd)));
-  const rt=$('#retry',p);if(rt)rt.onclick=()=>reload();
+  bindCommon(p);
 }
 function radarSheet(id){
-  const r=S.radar.find(x=>x.id===id);if(!r)return;const st=radarStats(r);
-  openSheet(`<h3>${r.emo} ${esc(r.q)}</h3><p class="sub">${st?`Лучшая цена ${rub(st.price)} в ${st.n} магазин${st.n===1?'':'ах'}`:'Данных пока нет'}</p>
-   ${st?`<div class="hist" style="margin-bottom:12px"><div class="hh"><span>История</span><span>−${st.pct}% сейчас</span></div>${spark(st.hist,320,70,true)}</div>`:''}
-   <div class="crow"><label>Свой порог</label><input type="range" id="sp" min="1" max="60" step="1" value="${r.pct}"><span class="val" id="spv">${r.pct}%</span></div>
-   <div class="crow" style="margin-top:10px"><label>Слежка</label><span style="flex:1"></span><button class="sw ${r.on?'on':''}" id="son"></button></div>
-   <div class="row" style="margin-top:14px"><button class="btn dg" id="sdel">🗑 Удалить</button><button class="btn pri" id="sok">Готово</button></div>
-   ${st?'<button class="btn cy bl" id="sscan" style="margin-top:8px">🔍 Скан по радиусу</button>':''}`);
-  const sp=$('#sp'),spv=$('#spv');
+  const r=S.radar.find(x=>x.id===id);if(!r)return;
+  const st=radarStats(r);
+  openSheet('<h3>'+r.emo+' '+esc(r.q)+'</h3><p class="sub">'+(st?'Лучшая цена '+rub(st.price)+' в '+st.n+' магазин'+(st.n===1?'':'ах'):'Данных пока нет')+'</p>'+
+   (st?'<div class="hist" style="margin-bottom:12px"><div class="hh"><span>История</span><span>−'+st.pct+'% сейчас</span></div>'+spark(st.hist,320,70,true)+'</div>':'')+
+   '<div class="crow"><label>Свой порог</label><input type="range" id="sp" min="1" max="60" step="1" value="'+r.pct+'"><span class="val" id="spv">'+r.pct+'%</span></div>'+
+   '<div class="crow" style="margin-top:10px"><label>Слежка</label><span style="flex:1"></span><button class="sw '+(r.on?'on':'')+'" id="son" aria-label="Слежка"></button></div>'+
+   (st?'<button class="btn cy bl" id="sscan" style="margin-top:12px">🔍 Скан по радиусу</button>':'')+
+   '<div class="row" style="margin-top:10px"><button class="btn dg" id="sdel">🗑 Удалить</button><button class="btn pri" id="sok">Готово</button></div>');
+  const sp=$('#sp'),spv=$('#spv'),sheet=$('#sheet');
   sp.oninput=()=>{r.pct=+sp.value;spv.textContent=sp.value+'%';Snd.play('tick')};
-  $('#son').onclick=()=>{r.on=!r.on;$('#son').classList.toggle('on',r.on);Snd.play(r.on?'add':'del');hap()};
-  $('#sdel').onclick=async()=>{const i=S.radar.findIndex(x=>x.id===id),b=S.radar[i];
+  $('#son',sheet).onclick=()=>{r.on=!r.on;$('#son',sheet).classList.toggle('on',r.on);Snd.play(r.on?'add':'del');hap()};
+  const sc=$('#sscan',sheet);
+  if(sc)sc.onclick=()=>{closeSheet();scanSheet(st.deal)};
+  $('#sdel',sheet).onclick=async()=>{
+    const i=S.radar.findIndex(x=>x.id===id),b=S.radar[i];
     S.radar.splice(i,1);closeSheet();renderRadar();paintHeader();Snd.play('del');hapN('warning');
     await sync('/api/radar/'+encodeURIComponent(id),null,'DELETE',()=>{S.radar.splice(i,0,b)});
-    toast('Товар удалён с радара',{icon:'🗑',undo:async()=>{S.radar.splice(i,0,b);renderRadar();paintHeader();
-      await sync('/api/radar',{q:b.q,plu:b.plu,pct:b.pct})}})};
-  $('#sok').onclick=async()=>{closeSheet();renderRadar();paintHeader();Snd.play('add');hapN('success');
+    toast('Товар удалён с радара',{icon:'🗑',undo:async()=>{
+      S.radar.splice(i,0,b);renderRadar();paintHeader();await sync('/api/radar',{q:b.q,plu:b.plu,pct:b.pct})}})};
+  $('#sok',sheet).onclick=async()=>{
+    closeSheet();renderRadar();paintHeader();Snd.play('add');hapN('success');
     await sync('/api/radar',{id:r.id,pct:r.pct,on:r.on},null,null,'Настройки товара сохранены')};
-  const sc=$('#sscan',p);if($('#sscan'))$('#sscan').onclick=()=>{closeSheet();scanSheet(st.deal)};
 }
 function startDrag(e,id){
   if(S.rBulkMode)return;
-  const list=$('#rlist'),el=$(`[data-r="${id}"]`,list);if(!el)return;
+  const list=$('#rlist');if(!list)return;
+  const el=$('[data-r="'+id+'"]',list);if(!el)return;
   e.preventDefault();hap('medium');Snd.play('tick');
   const idx=S.radar.findIndex(r=>r.id===id);
+  const anchor=list.children[idx+1]||null;
   const ph=document.createElement('div');ph.className='ph';ph.style.height=el.offsetHeight+'px';
-  el.classList.add('drag');el.style.position='fixed';el.style.width=el.offsetWidth+'px';
   const rect=el.getBoundingClientRect(),offY=e.clientY-rect.top;
+  list.insertBefore(ph,anchor);
+  el.classList.add('drag');el.style.position='fixed';el.style.width=rect.width+'px';
   el.style.left=rect.left+'px';el.style.top=rect.top+'px';el.style.zIndex=90;
-  document.body.appendChild(el);list.insertBefore(ph,el.nextSibling&&list.children[idx+1]||null);
-  drag={id,el,ph,list,offY,idx,to:idx};
-  const move=ev=>{if(!drag)return;const y=ev.clientY;drag.el.style.top=(y-drag.offY)+'px';
-    const sib=$$('.ritem:not(.drag),.ph',drag.list);let placed=false;
-    for(const s of sib){if(s===drag.ph)continue;const r=s.getBoundingClientRect();
-      if(y<r.top+r.height/2){drag.list.insertBefore(drag.ph,s);placed=true;break}}
+  document.body.appendChild(el);
+  drag={el,ph,list,offY,idx,to:idx};
+  const move=ev=>{
+    if(!drag)return;
+    const y=ev.clientY;drag.el.style.top=(y-drag.offY)+'px';
+    const sib=$$('.ritem:not(.drag),.ph',drag.list);
+    let placed=false;
+    for(const s of sib){
+      if(s===drag.ph)continue;
+      const r=s.getBoundingClientRect();
+      if(y<r.top+r.height/2){drag.list.insertBefore(drag.ph,s);placed=true;break}
+    }
     if(!placed)drag.list.appendChild(drag.ph);
-    drag.to=[...drag.list.children].indexOf(drag.ph)};
-  const up=async()=>{if(!drag)return;const d=drag;drag=null;
+    drag.to=[...drag.list.children].indexOf(drag.ph);
+  };
+  const up=async()=>{
+    if(!drag)return;
+    const d=drag;drag=null;
     removeEventListener('pointermove',move);removeEventListener('pointerup',up);removeEventListener('pointercancel',up);
-    const arr=S.radar.slice(),[m]=arr.splice(d.idx,1);let to=d.to;if(to>d.idx)to--;to=clamp(to,0,arr.length);arr.splice(to,0,m);
+    const arr=S.radar.slice(),m=arr.splice(d.idx,1)[0];
+    let to=d.to;if(to>d.idx)to--;to=clamp(to,0,arr.length);arr.splice(to,0,m);
     S.radar=arr;d.el.remove();d.ph.remove();renderRadar();Snd.play('add');hap();
-    if(to!==d.idx){toast('Порядок изменён',{icon:'↕️',ms:1500});await sync('/api/radar',{order:S.radar.map(r=>r.id)})}};
-  addEventListener('pointermove',move,{passive:false});addEventListener('pointerup',up);addEventListener('pointercancel',up);
+    if(to!==d.idx){toast('Порядок изменён',{icon:'↕️',ms:1500});await sync('/api/radar',{order:S.radar.map(r=>r.id)})}
+  };
+  addEventListener('pointermove',move,{passive:false});
+  addEventListener('pointerup',up);addEventListener('pointercancel',up);
 }
 
-/* ── settings ── */
+/* ═══ Настройки ═══ */
 function renderSet(){
-  const p=$('#p-set');if(S.loading){p.innerHTML=skeletons(4);return}
+  const p=$('#p-set');
+  if(S.loading){p.innerHTML=skeletons(4);return}
   const u=S.user,counts=CATS.map((c,i)=>S.deals.filter(d=>d.cat===i&&d.pct>=S.minPct).length);
-  p.innerHTML=netBanner()+`
-   <div class="card"><div class="sec" style="margin:0 0 10px"><h2>🎚 Порог скидки</h2><span class="ln"></span></div>
-     <div class="crow"><label>От</label><input type="range" id="st" min="40" max="99" step="1" value="${S.minPct}"><span class="val" id="stv">${S.minPct}%</span></div>
-     <div class="presets">${[40,50,60,70,80,90].map(x=>`<button class="pre ${S.minPct===x?'on':''}" data-t="${x}">${x}%</button>`).join('')}</div>
-     <p class="hint">Единый порог для ленты, радара и уведомлений.</p></div>
-   <div class="card" style="margin-top:12px"><div class="sec" style="margin:0 0 10px"><h2>📍 Радиус поиска</h2><span class="ln"></span></div>
-     <div class="crow"><label>Радиус</label><input type="range" id="sr" min="1" max="15" step="1" value="${u.radius||15}"><span class="val" id="srv">${u.radius?u.radius+' км':'∞'}</span></div>
-     <div class="presets">${[1,2,3,5,10].map(k=>`<button class="pre ${u.radius===k?'on':''}" data-sr="${k}">${k} км</button>`).join('')}<button class="pre ${!u.radius?'on':''}" data-sr="0">∞</button></div>
-     <div class="row" style="margin-top:11px"><button class="btn cy sm" id="sgeo">📍 Моё гео</button><button class="btn gh sm" data-goto="map">🗺 На карту</button></div></div>
-   <div class="sec"><h2>📂 Каталоги · ${u.cats.length}/18</h2><span class="ln"></span>
-     <button class="btn sm gh" id="cAll">Все</button><button class="btn sm gh" id="cNone">Снять</button></div>
-   <div class="cats">${CATS.map((c,i)=>`<button class="cat ${u.cats.includes(i)?'on':''}" data-c="${i}">
-     <em>${c[0]}</em><span>${esc(c[1])}<span class="n">${counts[i]} скидок</span></span></button>`).join('')}</div>
-   <div class="card" style="margin-top:14px"><div class="sec" style="margin:0 0 6px"><h2>🔔 Уведомления</h2><span class="ln"></span></div>
-     <div class="kv"><span class="k">Пуши в чат</span><button class="sw ${u.muted?'':'on'}" id="sm"></button></div>
-     <div class="kv"><span class="k">Звуки в приложении</span><button class="sw ${Snd.on?'on':''}" id="ss"></button></div>
-     <div class="kv"><span class="k">Тихие часы</span><span class="v muted">21:30 — 06:00</span></div>
-     <div class="kv"><span class="k">Волн сбора в сутки</span><span class="v">9 + точечная 08:00</span></div>
-     <div class="kv"><span class="k">Антифейк</span><span class="v" style="color:var(--amber)">7 дн ±3% · p80 21 дн</span></div>
-     <p class="hint">Уведомления приходят в чат бота — приложение ничего не пушит.</p></div>
-   <div class="card" style="margin-top:12px"><div class="sec" style="margin:0 0 6px"><h2>🧪 Данные</h2><span class="ln"></span></div>
-     <div class="kv"><span class="k">Источник</span><span class="v">${S.net==='live'?'сервер':'демо-набор'}</span></div>
-     <div class="kv"><span class="k">Магазинов загружено</span><span class="v">${S.stores.length}</span></div>
-     <div class="kv"><span class="k">Скидок загружено</span><span class="v">${S.deals.length}</span></div>
-     <div class="kv"><span class="k">Обновлено</span><span class="v">${S.loadedAt?ago(S.loadedAt):'—'}</span></div>
-     <button class="btn gh bl" id="reload" style="margin-top:12px">🔄 Перезагрузить данные</button></div>`;
+  p.innerHTML=netBanner()+
+   '<div class="card"><div class="sec" style="margin:0 0 10px"><h2>🎚 Порог скидки</h2><span class="ln"></span></div>'+
+     '<div class="crow"><label>От</label><input type="range" id="st" min="40" max="99" step="1" value="'+S.minPct+'"><span class="val" id="stv">'+S.minPct+'%</span></div>'+
+     '<div class="presets">'+[40,50,60,70,80,90].map(x=>'<button class="pre '+(S.minPct===x?'on':'')+'" data-t="'+x+'">'+x+'%</button>').join('')+'</div>'+
+     '<p class="hint">Единый порог для ленты, радара и уведомлений.</p></div>'+
+   '<div class="card" style="margin-top:12px"><div class="sec" style="margin:0 0 10px"><h2>📍 Радиус поиска</h2><span class="ln"></span></div>'+
+     '<div class="crow"><label>Радиус</label><input type="range" id="sr" min="1" max="15" step="1" value="'+(u.radius||15)+'"><span class="val" id="srv">'+(u.radius?u.radius+' км':'∞')+'</span></div>'+
+     '<div class="presets">'+[1,2,3,5,10].map(k=>'<button class="pre '+(u.radius===k?'on':'')+'" data-sr="'+k+'">'+k+' км</button>').join('')+
+       '<button class="pre '+(!u.radius?'on':'')+'" data-sr="0">∞</button></div>'+
+     '<div class="row" style="margin-top:11px"><button class="btn cy sm" id="sgeo">📍 Моё гео</button><button class="btn gh sm" data-goto="map">🗺 На карту</button></div></div>'+
+   '<div class="sec"><h2>📂 Каталоги · '+u.cats.length+'/18</h2><span class="ln"></span>'+
+     '<button class="btn sm gh" id="cAll">Все</button><button class="btn sm gh" id="cNone">Снять</button></div>'+
+   '<div class="cats">'+CATS.map((c,i)=>'<button class="cat '+(u.cats.includes(i)?'on':'')+'" data-c="'+i+'">'+
+     '<em>'+c[0]+'</em><span>'+esc(c[1])+'<span class="n">'+counts[i]+' скидок</span></span></button>').join('')+'</div>'+
+   '<div class="card" style="margin-top:14px"><div class="sec" style="margin:0 0 6px"><h2>🔔 Уведомления</h2><span class="ln"></span></div>'+
+     '<div class="kv"><span class="k">Пуши в чат</span><button class="sw '+(u.muted?'':'on')+'" id="sm" aria-label="Пуши"></button></div>'+
+     '<div class="kv"><span class="k">Звуки в приложении</span><button class="sw '+(Snd.on?'on':'')+'" id="ss" aria-label="Звуки"></button></div>'+
+     '<div class="kv"><span class="k">Тихие часы</span><span class="v muted">21:30 — 06:00</span></div>'+
+     '<div class="kv"><span class="k">Волн сбора в сутки</span><span class="v">9 + точечная 08:00</span></div>'+
+     '<div class="kv"><span class="k">Антифейк</span><span class="v" style="color:var(--amber)">7 дн ±3% · p80 21 дн</span></div>'+
+     '<p class="hint">Уведомления приходят в чат бота — приложение ничего не пушит.</p></div>'+
+   '<div class="card" style="margin-top:12px"><div class="sec" style="margin:0 0 6px"><h2>🧪 Данные</h2><span class="ln"></span></div>'+
+     '<div class="kv"><span class="k">Источник</span><span class="v">'+(S.net==='live'?'сервер':'демо-набор')+'</span></div>'+
+     '<div class="kv"><span class="k">Магазинов загружено</span><span class="v">'+S.stores.length+'</span></div>'+
+     '<div class="kv"><span class="k">Скидок загружено</span><span class="v">'+S.deals.length+'</span></div>'+
+     '<div class="kv"><span class="k">Обновлено</span><span class="v">'+(S.loadedAt?ago(S.loadedAt):'—')+'</span></div>'+
+     '<button class="btn gh bl" id="reload" style="margin-top:12px">🔄 Перезагрузить данные</button></div>';
   wireSet();
 }
 function wireSet(){
@@ -1127,96 +1234,106 @@ function wireSet(){
   $('#sgeo',p).onclick=useGeo;
   $$('[data-c]',p).forEach(b=>b.onclick=async()=>{
     const i=+b.dataset.c,prev=S.user.cats.slice();
-    S.user.cats=S.user.cats.includes(i)?S.user.cats.filter(x=>x!==i):[...S.user.cats,i];
+    S.user.cats=S.user.cats.includes(i)?S.user.cats.filter(x=>x!==i):S.user.cats.concat([i]);
     renderSet();paintHeader();Snd.play('tick');hap();
     await sync('/api/prefs',{cats:S.user.cats},null,()=>{S.user.cats=prev})});
-  $('#cAll',p).onclick=async()=>{const prev=S.user.cats.slice();S.user.cats=CATS.map((_,i)=>i);renderSet();paintHeader();Snd.play('add');hapN('success');
+  $('#cAll',p).onclick=async()=>{const prev=S.user.cats.slice();S.user.cats=CATS.map((_,i)=>i);
+    renderSet();paintHeader();Snd.play('add');hapN('success');
     await sync('/api/prefs',{cats:S.user.cats},null,()=>{S.user.cats=prev})};
-  $('#cNone',p).onclick=async()=>{const prev=S.user.cats.slice();S.user.cats=[];renderSet();paintHeader();Snd.play('del');
+  $('#cNone',p).onclick=async()=>{const prev=S.user.cats.slice();S.user.cats=[];
+    renderSet();paintHeader();Snd.play('del');
     await sync('/api/prefs',{cats:[]},null,()=>{S.user.cats=prev});
     toast('Все каталоги выключены',{icon:'🔕',undo:async()=>{S.user.cats=prev;renderSet();paintHeader();await sync('/api/prefs',{cats:prev})}})};
   $('#sm',p).onclick=async()=>{const was=S.user.muted;S.user.muted=!was;renderSet();Snd.play(S.user.muted?'del':'add');hapN('warning');
     await sync('/api/prefs',{muted:S.user.muted},null,()=>{S.user.muted=was},S.user.muted?'Пуши остановлены':'Пуши возобновлены')};
   $('#ss',p).onclick=()=>{Snd.on=!Snd.on;S.sound=Snd.on;save();renderSet();paintHeader();if(Snd.on)Snd.play('add');hap()};
   $('#reload',p).onclick=()=>reload();
-  const rt=$('#retry',p);if(rt)rt.onclick=()=>reload();
-  $$('[data-goto]',p).forEach(b=>b.onclick=()=>go(b.dataset.goto));
+  bindCommon(p);
 }
 
-/* ── profile ── */
+/* ═══ Профиль ═══ */
 function renderMe(){
-  const p=$('#p-me');if(S.loading){p.innerHTML=skeletons(3);return}
+  const p=$('#p-me');
+  if(S.loading){p.innerHTML=skeletons(3);return}
   const u=S.user,days=Math.max(0,Math.ceil((u.until-now())/DAY)),C=2*Math.PI*32,pct=clamp(days/90,0,1);
   const saved=S.deals.filter(d=>S.sel.has(d.store)&&d.pct>=S.minPct).reduce((a,d)=>a+(d.regular-d.price),0);
   const link='https://t.me/ckidkibot?start='+(u.refCode||'ref_0');
-  p.innerHTML=netBanner()+`
-   <div class="tariff"><div style="display:flex;gap:14px;align-items:center;position:relative">
-     <div class="ring"><svg width="78" height="78" viewBox="0 0 78 78">
-       <circle cx="39" cy="39" r="32" fill="none" stroke="rgba(13,7,18,.45)" stroke-width="8"/>
-       <circle cx="39" cy="39" r="32" fill="none" stroke="url(#rg)" stroke-width="8" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C*(1-pct)}"/>
-       <defs><linearGradient id="rg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#B8FF3C"/><stop offset="1" stop-color="#35E0F0"/></linearGradient></defs>
-     </svg><b>${days}<small>дней</small></b></div>
-     <div style="flex:1;min-width:0"><div class="tn">${esc(u.tariff)}</div>
-       <div class="ts">${u.active?'🟢 активна до '+new Date(u.until).toLocaleDateString('ru-RU'):'🔴 не активна'}</div>
-       <div class="ts">👤 ${esc(u.name)}</div></div></div>
-     <div class="limits">
-       <div class="lim"><b>${S.sel.size}<span style="font-size:11px;opacity:.7">/${u.maxStores}</span></b><small>магазинов</small>
-         <div class="bar"><i style="width:${clamp(S.sel.size/u.maxStores*100,2,100)}%"></i></div></div>
-       <div class="lim"><b>${S.radar.length}<span style="font-size:11px;opacity:.7">/${u.maxRadars}</span></b><small>радаров</small>
-         <div class="bar"><i style="width:${clamp(S.radar.length/u.maxRadars*100,2,100)}%"></i></div></div>
-       <div class="lim"><b>${u.balance} ₽</b><small>баланс</small>
-         <div class="bar"><i style="width:${clamp(u.balance/300*100,2,100)}%"></i></div></div></div></div>
-   <div class="card" style="margin-top:14px"><div class="sec" style="margin:0 0 8px"><h2>📊 Твоя выгода</h2><span class="ln"></span></div>
-     <div style="display:flex;gap:10px">
-       ${[[Math.round(saved).toLocaleString('ru-RU'),'₽ экономии','var(--lime)'],[visibleDeals().length,'находок ≥'+S.minPct+'%','var(--cyan)'],
-         [S.deals.filter(d=>S.sel.has(d.store)&&d.pct>=90).length,'хот ≥90%','var(--magenta)']].map(([v,t,c])=>
-       `<div style="flex:1;text-align:center;padding:12px 6px;border-radius:16px;background:var(--ink-800);border:1px solid var(--line)">
-         <b style="display:block;font-family:Unbounded;font-size:20px;color:${c}">${v}</b>
-         <small class="muted" style="font-size:9.5px;text-transform:uppercase">${t}</small></div>`).join('')}</div></div>
-   <div class="card" style="margin-top:12px"><div class="sec" style="margin:0 0 8px"><h2>💳 Подписка</h2><span class="ln"></span></div>
-     <p class="hint" style="margin:0 0 10px">Оплата по СБП, подтверждает владелец. Чек НПД приходит в чат.</p>
-     <button class="btn pri bl" id="pay">💳 Продлить в чате бота</button></div>
-   <div class="card" style="margin-top:12px"><div class="sec" style="margin:0 0 8px"><h2>🎁 Бонус за друга</h2><span class="ln"></span></div>
-     <p style="margin:0;font-size:12.5px;color:var(--dim)">Друг получает −20% на первый месяц, ты — <b style="color:var(--lime)">+30 ₽</b> после его оплаты.</p>
-     <div class="refbox"><code>${esc(link)}</code><button class="btn sm pri" id="cp">Копировать</button></div>
-     <button class="btn cy bl" id="shr" style="margin-top:9px">📤 Отправить другу</button></div>
-   <div class="card" style="margin-top:12px"><div class="sec" style="margin:0 0 8px"><h2>🆘 Поддержка</h2><span class="ln"></span></div>
-     <textarea id="sup" placeholder="Опиши проблему — оператор ответит в чате бота"></textarea>
-     <button class="btn pri bl" id="supOk" style="margin-top:9px">Отправить обращение</button>
-     <p class="hint">Лимит 5 обращений в сутки. Ответ придёт в чат, не в приложение.</p></div>`;
+  const stats=[[Math.round(saved).toLocaleString('ru-RU'),'₽ экономии','var(--lime)'],
+    [visibleDeals().length,'находок ≥'+S.minPct+'%','var(--cyan)'],
+    [S.deals.filter(d=>S.sel.has(d.store)&&d.pct>=90).length,'хот ≥90%','var(--magenta)']];
+  p.innerHTML=netBanner()+
+   '<div class="tariff"><div style="display:flex;gap:14px;align-items:center;position:relative">'+
+     '<div class="ring"><svg width="78" height="78" viewBox="0 0 78 78">'+
+       '<circle cx="39" cy="39" r="32" fill="none" stroke="rgba(13,7,18,.45)" stroke-width="8"/>'+
+       '<circle cx="39" cy="39" r="32" fill="none" stroke="url(#rg)" stroke-width="8" stroke-linecap="round" stroke-dasharray="'+C+'" stroke-dashoffset="'+(C*(1-pct))+'"/>'+
+       '<defs><linearGradient id="rg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#B8FF3C"/><stop offset="1" stop-color="#35E0F0"/></linearGradient></defs>'+
+     '</svg><b>'+days+'<small>дней</small></b></div>'+
+     '<div style="flex:1;min-width:0"><div class="tn">'+esc(u.tariff)+'</div>'+
+       '<div class="ts">'+(u.active?'🟢 активна до '+new Date(u.until).toLocaleDateString('ru-RU'):'🔴 не активна')+'</div>'+
+       '<div class="ts">👤 '+esc(u.name)+'</div></div></div>'+
+     '<div class="limits">'+
+       '<div class="lim"><b>'+S.sel.size+'<span style="font-size:11px;opacity:.7">/'+u.maxStores+'</span></b><small>магазинов</small>'+
+         '<div class="bar"><i style="width:'+clamp(S.sel.size/u.maxStores*100,2,100)+'%"></i></div></div>'+
+       '<div class="lim"><b>'+S.radar.length+'<span style="font-size:11px;opacity:.7">/'+u.maxRadars+'</span></b><small>радаров</small>'+
+         '<div class="bar"><i style="width:'+clamp(S.radar.length/u.maxRadars*100,2,100)+'%"></i></div></div>'+
+       '<div class="lim"><b>'+u.balance+' ₽</b><small>баланс</small>'+
+         '<div class="bar"><i style="width:'+clamp(u.balance/300*100,2,100)+'%"></i></div></div></div></div>'+
+   '<div class="card" style="margin-top:14px"><div class="sec" style="margin:0 0 8px"><h2>📊 Твоя выгода</h2><span class="ln"></span></div>'+
+     '<div style="display:flex;gap:10px">'+stats.map(s=>
+       '<div style="flex:1;text-align:center;padding:12px 6px;border-radius:16px;background:var(--ink-800);border:1px solid var(--line)">'+
+       '<b style="display:block;font-family:Unbounded;font-size:20px;color:'+s[2]+'">'+s[0]+'</b>'+
+       '<small class="muted" style="font-size:9.5px;text-transform:uppercase">'+s[1]+'</small></div>').join('')+'</div></div>'+
+   '<div class="card" style="margin-top:12px"><div class="sec" style="margin:0 0 8px"><h2>💳 Подписка</h2><span class="ln"></span></div>'+
+     '<p class="hint" style="margin:0 0 10px">Оплата по СБП, подтверждает владелец. Чек НПД приходит в чат.</p>'+
+     '<button class="btn pri bl" id="pay">💳 Продлить в чате бота</button></div>'+
+   '<div class="card" style="margin-top:12px"><div class="sec" style="margin:0 0 8px"><h2>🎁 Бонус за друга</h2><span class="ln"></span></div>'+
+     '<p style="margin:0;font-size:12.5px;color:var(--dim)">Друг получает −20% на первый месяц, ты — <b style="color:var(--lime)">+30 ₽</b> после его оплаты.</p>'+
+     '<div class="refbox"><code>'+esc(link)+'</code><button class="btn sm pri" id="cp">Копировать</button></div>'+
+     '<button class="btn cy bl" id="shr" style="margin-top:9px">📤 Отправить другу</button></div>'+
+   '<div class="card" style="margin-top:12px"><div class="sec" style="margin:0 0 8px"><h2>🆘 Поддержка</h2><span class="ln"></span></div>'+
+     '<textarea id="sup" placeholder="Опиши проблему — оператор ответит в чате бота"></textarea>'+
+     '<button class="btn pri bl" id="supOk" style="margin-top:9px">Отправить обращение</button>'+
+     '<p class="hint">Лимит 5 обращений в сутки. Ответ придёт в чат, не в приложение.</p></div>';
   wireMe(link);
 }
 function wireMe(link){
   const p=$('#p-me');
-  $('#pay',p).onclick=()=>{try{if(TG&&TG.close)TG.close()}catch(e){}
-    toast('Открой «💎 Моя подписка» в чате бота',{icon:'💬',ms:4000})};
-  $('#cp',p).onclick=async()=>{try{await navigator.clipboard.writeText(link);Snd.play('add');hapN('success');toast('Ссылка скопирована',{kind:'ok',icon:'📋'})}
+  $('#pay',p).onclick=()=>{Snd.play('tap');toast('Открой «💎 Моя подписка» в чате бота',{icon:'💬',ms:4000});
+    try{if(TG&&TG.close)TG.close()}catch(e){}};
+  $('#cp',p).onclick=async()=>{
+    try{await navigator.clipboard.writeText(link);Snd.play('add');hapN('success');toast('Ссылка скопирована',{kind:'ok',icon:'📋'})}
     catch(e){Snd.play('err');toast('Скопируй вручную: '+link,{icon:'📋',ms:5000})}};
-  $('#shr',p).onclick=()=>{const txt='Лови скидки 50–90% в Магните и Пятёрочке у дома. По моей ссылке −20% на первый месяц: '+link;
-    try{const u='https://t.me/share/url?url='+encodeURIComponent(link)+'&text='+encodeURIComponent(txt);
-      if(TG&&TG.openTelegramLink)TG.openTelegramLink(u);else window.open(u,'_blank')}catch(e){}Snd.play('tap');hap()};
-  $('#supOk',p).onclick=async()=>{const t=($('#sup',p).value||'').trim();
+  $('#shr',p).onclick=()=>{
+    const txt='Лови скидки 50–90% в Магните и Пятёрочке у дома. По моей ссылке −20% на первый месяц: '+link;
+    const u='https://t.me/share/url?url='+encodeURIComponent(link)+'&text='+encodeURIComponent(txt);
+    try{if(TG&&TG.openTelegramLink)TG.openTelegramLink(u);else window.open(u,'_blank')}catch(e){}
+    Snd.play('tap');hap()};
+  $('#supOk',p).onclick=async()=>{
+    const el=$('#sup',p),t=((el&&el.value)||'').trim();
     if(!t){Snd.play('err');toast('Опиши проблему',{kind:'bad',icon:'✍️'});return}
-    $('#sup',p).value='';Snd.play('add');hapN('success');
+    el.value='';Snd.play('add');hapN('success');
     await sync('/api/ticket',{text:t},null,null,'Обращение создано. Ответ придёт в чат.')};
-  const rt=$('#retry',p);if(rt)rt.onclick=()=>reload();
+  bindCommon(p);
 }
 
-/* ── router / boot ── */
+/* ═══ Роутер и старт ═══ */
 function go(tab){
-  if(S.tab===tab){const p=$('#p-'+tab);p&&p.scrollTo({top:0,behavior:'smooth'});return}
+  if(S.tab===tab){const p=$('#p-'+tab);if(p)p.scrollTo({top:0,behavior:'smooth'});return}
   S.tab=tab;save();
   $$('.tab').forEach(b=>b.classList.toggle('act',b.dataset.tab===tab));
   $$('.pane').forEach(p=>p.classList.toggle('act',p.id==='p-'+tab));
   renderCurrent();paintHeader();Snd.play('tap');hap();
 }
-function renderCurrent(){({deals:renderDeals,map:renderMap,radar:renderRadar,set:renderSet,me:renderMe}[S.tab]||renderDeals)()}
+function renderCurrent(){
+  const fn={deals:renderDeals,map:renderMap,radar:renderRadar,set:renderSet,me:renderMe}[S.tab]||renderDeals;
+  fn();
+}
 function renderAll(){renderCurrent();paintHeader()}
 async function reload(){
   S.loading=true;paintHeader();renderCurrent();
-  try{await Net.boot();S.loadedAt=now()}
+  try{await Net.boot()}
   catch(e){
-    if(S.net==='boot'||!S.deals.length){demo();S.err=e.message}
+    if(!S.deals.length){demo();S.err=e.message}
     else{S.net='error';S.err=e.message}
   }
   S.loading=false;save();renderAll();
@@ -1235,7 +1352,7 @@ addEventListener('keydown',e=>{if(e.key==='Escape'){if(sheetOpen)closeSheet();el
   renderAll();
   await reload();
   if(S.net==='live'&&!S.sel.size)setTimeout(()=>toast('Отметь магазины на карте — скидки посыпятся в чат',{icon:'👋',ms:5200}),700);
-  setInterval(()=>{if(S.net==='live'&&!document.hidden)reload()},180000);
+  setInterval(()=>{if(S.net==='live'&&!document.hidden&&!drawerOpen&&!sheetOpen)reload()},180000);
 })();
 </script>
 </body>
