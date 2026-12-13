@@ -1,14 +1,16 @@
-# collector/fetcher.py v3.7 CANON
+# collector/fetcher.py v3.8 CANON
 # Ядро: Camoufox fetch(credentials:include), include_restrict, limit=100 offset+=len, паузы 1.5-2.5.
 # v3.3: окно<=1000, 400/404 без ретраев, экспоненциальная пауза.
 # v3.6: без перезапусков; челлендж 45с -> пауза 30мин; 2 NetworkError -> пауза 15мин.
 # v3.7: передышка 25-35с после каждых 6 запросов; браузер не рвём внутри сбора.
+# v3.8: суточное наблюдение БЕЗ акции (source='base') мимо дедупа -> stable_7d ожил.
 import json, time, random, logging
+from datetime import datetime
 from typing import List, Dict, Optional, Tuple, Any
 
 from core import db
 from core.config import (PAGE_LIMIT, PAUSE_MIN, PAUSE_MAX, RETRIES, RETRY_PAUSE,
-                         HIDDEN_DROP_PCT)
+                         HIDDEN_DROP_PCT, MSK)
 from collector.browser import BrowserManager
 from collector import baselines
 
@@ -17,6 +19,12 @@ HOST = "https://5d." + "5ka.ru"
 MAX_WINDOW = 1000
 BREATH_EVERY = 6
 
+
+def _day_start() -> int:
+    n = datetime.now(MSK)
+    return int(datetime(n.year, n.month, n.day, tzinfo=MSK).timestamp())
+
+
 class Fetcher:
     def __init__(self, browser: BrowserManager, watchdog=None):
         self.browser = browser
@@ -24,6 +32,8 @@ class Fetcher:
         self._modes = {}
         self._blocked_until = 0.0
         self._req = 0
+        self._base_obs = 0
+        self._base_plus = set()
         self._js = ('async (u) => { try { const r = await fetch(u, {credentials: "include"}); '
                     'return {s: r.status, t: await r.text()}; } catch(e) { return {s:0, t:String(e)}; } }')
 
@@ -161,6 +171,48 @@ class Fetcher:
     def get_baseline(self, store_id, plu, cur_reg) -> Tuple[float, str]:
         return baselines.value(store_id, plu, cur_reg)
 
+    def _observe_base(self, store_id, plu, name, reg, stock, cat_name, item) -> bool:
+        """Одна строка в сутки на пару, regular==price, source='base'. Мимо дедупа record_price."""
+        try:
+            c = db.get_conn()
+            dup = c.execute("""SELECT id FROM prices
+                WHERE store_id=? AND plu=? AND source='base' AND ts>=? LIMIT 1""",
+                            (store_id, plu, _day_start())).fetchone()
+            if dup:
+                c.close(); return False
+            n = db.now_ts()
+            c.execute("""INSERT INTO products (plu,name,category_name,img_url,first_seen_at,last_seen_at)
+                VALUES(?,?,?,?,?,?) ON CONFLICT(plu) DO UPDATE SET
+                name=excluded.name,
+                category_name=COALESCE(NULLIF(excluded.category_name,''),products.category_name),
+                img_url=COALESCE(NULLIF(excluded.img_url,''),products.img_url),
+                last_seen_at=excluded.last_seen_at""",
+                      (plu, name, cat_name, self._img(item), n, n))
+            c.execute("""INSERT INTO prices
+                (store_id,plu,regular,price,discount_pct,stock,source,promo_type,ts)
+                VALUES(?,?,?,?,?,?,?,'',?)""",
+                      (store_id, plu, reg, reg, 0, stock, "base", n))
+            c.commit(); c.close()
+            self._base_obs += 1
+            self._base_plus.add(plu)
+            return True
+        except Exception as e:
+            logger.warning(f"[Fetcher] base {store_id}/{plu}: {str(e)[:80]}")
+            return False
+
+    def _flush_baselines(self, store_id):
+        n = 0
+        for plu in list(self._base_plus):
+            try:
+                r = db.last_price(store_id, plu)
+                if r:
+                    baselines.compute(store_id, plu, r["regular"], r["price"], r["promo_type"] or "")
+                    n += 1
+            except Exception as e:
+                logger.warning(f"[Fetcher] baseline {store_id}/{plu}: {str(e)[:70]}")
+        self._base_plus.clear()
+        return n
+
     def _process(self, store_id, item, cat_name) -> bool:
         plu = str(item.get("plu") or item.get("id") or "")
         if not plu: return False
@@ -170,9 +222,12 @@ class Fetcher:
         price = float(prices.get("discount") or prices.get("price") or reg)
         stock = float(item.get("stock_limit") or item.get("stock") or 0)
         promo = str(item.get("promo_type") or "")
-        if stock <= 0 or reg <= 0: return False
-        base, _m = baselines.compute(store_id, plu, reg, price, promo)
+        if reg <= 0: return False
         has_promo = price < reg
+        if not has_promo:
+            self._observe_base(store_id, plu, name, reg, stock, cat_name, item)
+        if stock <= 0: return False
+        base, _m = baselines.compute(store_id, plu, reg, price, promo)
         hidden = (not has_promo) and base > 0 and price <= base * (1 - HIDDEN_DROP_PCT / 100)
         if not has_promo and not hidden: return False
         # скрытый обвал: честная регулярная = база; разоблачение наценки делает notify
@@ -201,6 +256,7 @@ class Fetcher:
             db.add_alert(f"💥 {store_id}: пустой каталог при 200 OK", "warn", store_id)
             return 0, True
         total, bad = 0, 0
+        self._base_obs = 0
         for c in cats:
             if self._blocked():
                 break
@@ -215,6 +271,9 @@ class Fetcher:
                 self._process(store_id, it, cname)
             total += len(prods)
             self._pause()
+        nb = self._flush_baselines(store_id)
+        if self._base_obs or nb:
+            logger.info(f"[Fetcher] {store_id}: наблюдений без акции +{self._base_obs}, баз пересчитано {nb}")
         if total > 0 and bad / total > 0.5:
             db.set_store_status(store_id, "broken", "system", None, "массово битые цены")
             db.add_alert(f"💥 {store_id}: >50% битых цен", "warn", store_id)
