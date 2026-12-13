@@ -1,4 +1,4 @@
-# collector/base_harvest.py v1.0 — суточные наблюдения БЕЗ акции для stable_7d (Магнит)
+# collector/base_harvest.py v1.1 — суточные наблюдения БЕЗ акции для stable_7d (Магнит)
 from __future__ import annotations
 
 import argparse
@@ -11,8 +11,9 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import magnit_api as m
-from core import db, baselines
+from core import db
 from core.config import MSK
+from collector import baselines
 
 try:
     import magnit_cats as cats
@@ -106,7 +107,7 @@ def upsert_product(c, plu, name, now):
 
 
 def observe(c, code, items, ds, now):
-    """Пишем ОДНУ строку в сутки на пару, только для не-акционных позиций."""
+    """Одна строка в сутки на пару, только для не-акционных позиций."""
     ins, dup, promo, edible = 0, 0, 0, 0
     plus = []
     for x in items:
@@ -161,21 +162,11 @@ def scan(code, stype, max_pages, max_items):
     return out, pages
 
 
-def recompute(plus):
-    n = 0
-    for plu in plus:
-        try:
-            r = db.last_price_batch = None
-        except Exception:
-            pass
-    return n
-
-
 def run_once(a):
     migrate()
     stores = pick(a)
     ds, now = day_start(), db.now_ts()
-    log(f"=== BASE HARVEST v1.0 === точек: {len(stores)} | "
+    log(f"=== BASE HARVEST v1.1 === точек: {len(stores)} | "
         f"режим={'ВСЕ' if a.all else 'выбранные пользователями'} | страниц≤{a.pages}")
     if not stores:
         log("точек нет — нечего наблюдать")
