@@ -1,10 +1,10 @@
-# collector/magnit_harvest.py v1.2 — своё тело запроса, реальное отключение типов, сверка
+# collector/magnit_daemon.py v1.2 — адаптивная глубина до порога скидки + ротация
 from __future__ import annotations
 
 import argparse
-import json
 import os
-import re
+import random
+import signal
 import sqlite3
 import sys
 import time
@@ -14,15 +14,27 @@ import magnit_api as m
 
 DB = os.environ.get("DB_PATH", "/opt/5ka_bot/5ka_data.db")
 NET = "magnit"
-MOS_FIAS = "0c5b2444-70a0-4932-980c-b4dc0d3f02b5"
-SORT = {"sortBy": "SORT_BY_CITY", "sortType": "SORT_TYPE_ASC"}
-PAGE_CAP = 3000
-DETAIL = "/v1/stores-facade/search/detail"
-PLAIN = "/v1/stores-facade/search"
+PAUSE_MIN = 1.5
+PAUSE_MAX = 2.5
+STOCK_SUSPECT = 500
+EMPTY_ALARM = 3
+EMPTY_BROKEN = 10
+IDLE_SLEEP = 60
+RUN = True
 
-STATS = {"req": 0, "cells": 0, "split": 0, "empty": 0, "limit": 0}
-OWNERS = {}
-TYPES_SEEN = {}
+
+def _stop(sig, frm):
+    global RUN
+    RUN = False
+    print(f"[signal {sig}] останавливаюсь после текущей точки", flush=True)
+
+
+signal.signal(signal.SIGTERM, _stop)
+signal.signal(signal.SIGINT, _stop)
+
+
+def log(msg):
+    print(time.strftime("%H:%M:%S ") + msg, flush=True)
 
 
 def conn():
@@ -32,206 +44,201 @@ def conn():
     return c
 
 
-def body_box(lat_min, lat_max, lon_min, lon_max, types, offset=None):
-    f = {"geo": {"typeName": "box",
-                 "leftTopPoint": {"latitude": lat_max, "longitude": lon_min},
-                 "rightBottomPoint": {"latitude": lat_min, "longitude": lon_max}}}
-    if types:
-        f["storeTypeListV2"] = types
-    b = {"filters": f}
-    if offset is not None:
-        b["pagination"] = {"offset": offset, "size": 50}
-        b["sorting"] = SORT
-    return b
+def migrate(c):
+    cols = [r[1] for r in c.execute("PRAGMA table_info(prices)")]
+    if "stock_suspect" not in cols:
+        c.execute("ALTER TABLE prices ADD COLUMN stock_suspect INTEGER DEFAULT 0")
+        c.commit()
+        log("миграция: prices.stock_suspect")
+    cols = [r[1] for r in c.execute("PRAGMA table_info(stores)")]
+    if "store_type" not in cols:
+        c.execute("ALTER TABLE stores ADD COLUMN store_type TEXT DEFAULT ''")
+        c.commit()
+        log("миграция: stores.store_type")
 
 
-def call(path, body):
-    STATS["req"] += 1
-    st, js = m._request("POST", path, body=body, base=m.WEBGATE,
-                        extra_headers=m._bff_headers())
-    m._pause()
-    if st != 200 or not isinstance(js, dict):
-        return [], 0
-    data = js.get("data")
-    if isinstance(data, list) and data:
-        return [d for d in data if isinstance(d, dict)], js.get("totalCount") or len(data)
-    items = js.get("items") or []
-    if isinstance(items, dict):
-        items = items.get("items") or []
-    items = [d for d in items if isinstance(d, dict)]
-    return items, js.get("totalCount") or len(items)
+def db_size_mb():
+    t = 0
+    for s in ("", "-wal", "-shm"):
+        try:
+            t += os.path.getsize(DB + s)
+        except OSError:
+            pass
+    return round(t / 1048576, 1)
 
 
-def add_real(rows, found):
-    n = 0
-    for r in rows:
-        ex = r.get("externalId") or {}
-        own = ex.get("owner") or "?"
-        OWNERS[own] = OWNERS.get(own, 0) + 1
-        if own != m.OWNER:
-            continue
-        t = r.get("storeTypeV2") or "?"
-        TYPES_SEEN[t] = TYPES_SEEN.get(t, 0) + 1
-        code = ex.get("storeCode")
-        if code and code not in found:
-            found[code] = r
-            n += 1
-    return n
+def pick(c, batch, city):
+    q = """SELECT store_id, COALESCE(NULLIF(store_type,''),'MM') st,
+                  COALESCE(empty_streak,0) es
+           FROM stores WHERE network=?"""
+    args = [NET]
+    if city:
+        q += " AND city=?"
+        args.append(city)
+    q += " ORDER BY COALESCE(last_ping,0) ASC LIMIT ?"
+    args.append(batch)
+    return [(r["store_id"], r["st"], r["es"]) for r in c.execute(q, args)]
 
 
-def is_cluster(rows):
-    return any(not r.get("externalId") for r in rows)
-
-
-def walk(lat_min, lat_max, lon_min, lon_max, found, depth, max_depth, min_cell, types, t0):
-    STATS["cells"] += 1
-    rows, total = call(DETAIL, body_box(lat_min, lat_max, lon_min, lon_max, types, 0))
-    h = lat_max - lat_min
-    if not rows:
-        STATS["empty"] += 1
-        return
-    need_split = is_cluster(rows) or (total or 0) > PAGE_CAP
-    if need_split and depth < max_depth and h > min_cell:
-        STATS["split"] += 1
-        ml = (lat_min + lat_max) / 2
-        mo = (lon_min + lon_max) / 2
-        for a, b, c_, d in [(lat_min, ml, lon_min, mo), (lat_min, ml, mo, lon_max),
-                            (ml, lat_max, lon_min, mo), (ml, lat_max, mo, lon_max)]:
-            walk(a, b, c_, d, found, depth + 1, max_depth, min_cell, types, t0)
-        return
-    if need_split:
-        STATS["limit"] += 1
-        print(f"  ⚠️ предел depth={depth} total={total}", flush=True)
-    new = add_real(rows, found)
-    off = 50
-    while total and off < total and off < PAGE_CAP:
-        rows2, _ = call(DETAIL, body_box(lat_min, lat_max, lon_min, lon_max, types, off))
-        if not rows2:
+def scan_store(code, stype, until_pct, max_pages):
+    """Листает по убыванию скидки, пока не пойдут позиции ниже порога."""
+    out, seen, offset, pages = [], set(), 0, 0
+    while pages < max_pages:
+        res = m.catalog(code, offset=offset, sort="discount", order="desc",
+                        only_discount=True, store_type=stype)
+        items = res["items"]
+        pg = res["pagination"]
+        pages += 1
+        if not items:
             break
-        new += add_real(rows2, found)
-        off += 50
-    if new > 20 or STATS["cells"] % 10 == 0:
-        print(f"  [{STATS['cells']}] {lat_min:.2f},{lon_min:.2f} total={total} "
-              f"+{new} всего={len(found)} {int(time.time()-t0)}с", flush=True)
+        below = False
+        for it in items:
+            if it["plu"] and it["plu"] not in seen:
+                seen.add(it["plu"])
+                out.append(it)
+            if (it["discount_pct"] or 0) < until_pct:
+                below = True
+        if below or not pg.get("hasMore"):
+            break
+        offset = pg.get("nextOffset") or (offset + 50)
+        m._pause()
+    return out, pages
 
 
-def classify(raw):
-    addr = raw.get("address") or ""
-    fias = raw.get("cityFiasId") or ""
-    if "Московская обл" in addr or "Московская область" in addr:
-        g = re.search(r"\bг\.?\s+([А-ЯЁ][а-яёА-ЯЁ\-]+)", addr)
-        if g:
-            return "Московская обл", g.group(1)
-        r = re.search(r"([А-ЯЁ][а-яё\-]+)\s+р-н", addr)
-        return "Московская обл", (r.group(1) if r else "")
-    if fias == MOS_FIAS or re.search(r"\bМосква\b", addr):
-        return "Москва", ""
-    return "Московская обл", ""
+def upsert_product(c, plu, name, now):
+    if not plu or not name:
+        return
+    if c.execute("SELECT plu FROM products WHERE plu=?", (plu,)).fetchone():
+        c.execute("UPDATE products SET name=?, last_seen_at=? WHERE plu=?", (name, now, plu))
+    else:
+        c.execute("""INSERT INTO products
+            (plu, barcode, name, category_id, category_name, img_url, first_seen_at, last_seen_at)
+            VALUES (?,?,?,?,?,?,?,?)""",
+                  (plu, "", name, "", "Магнит", "", now, now))
 
 
-def probe():
-    print("\n── СВЕРКА: 4 варианта на одном квадрате ──", flush=True)
-    box = (55.80, 55.94, 37.45, 37.72)
-    for label, path, off, types in [
-        ("plain + типы", PLAIN, None, m.TYPES_V2),
-        ("plain БЕЗ типов", PLAIN, None, None),
-        ("detail + типы", DETAIL, 0, m.TYPES_V2),
-        ("detail БЕЗ типов", DETAIL, 0, None),
-    ]:
-        rows, total = call(path, body_box(*box, types, off))
-        real = [r for r in rows if r.get("externalId")]
-        cl = len(rows) - len(real)
-        own = {}
-        for r in real:
-            o = (r.get("externalId") or {}).get("owner") or "?"
-            own[o] = own.get(o, 0) + 1
-        print(f"  {label:<20} строк={len(rows):<4} кластеров={cl:<3} total={total} владельцы={own}", flush=True)
+def write_items(c, code, items, now, window):
+    ins, skip, susp = 0, 0, 0
+    for x in items:
+        if not x["plu"] or x["price"] is None:
+            continue
+        stock = x["stock"]
+        bad = 1 if isinstance(stock, (int, float)) and stock > STOCK_SUSPECT else 0
+        susp += bad
+        old = c.execute("""SELECT id FROM prices
+            WHERE store_id=? AND plu=? AND price=? AND ts>? LIMIT 1""",
+                        (code, x["plu"], x["price"], now - window)).fetchone()
+        if old:
+            skip += 1
+            continue
+        c.execute("""INSERT INTO prices
+            (store_id, plu, regular, price, discount_pct, stock, source, promo_type, ts, stock_suspect)
+            VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                  (code, x["plu"], x["old_price"], x["price"], x["discount_pct"],
+                   stock, "api", "card" if x["card_only"] else "promo", now, bad))
+        upsert_product(c, x["plu"], x["name"], now)
+        ins += 1
+    return ins, skip, susp
+
+
+def update_status(c, code, n_items, prev_es, now):
+    if n_items == 0:
+        es = prev_es + 1
+        st = "broken" if es >= EMPTY_BROKEN else ("alarm" if es >= EMPTY_ALARM else "expected")
+        c.execute("""UPDATE stores SET empty_streak=?, status=?, last_ping=?, last_seen_at=?,
+                     last_error=? WHERE store_id=?""",
+                  (es, st, now, now, f"пусто {es} раз", code))
+        return st
+    c.execute("""UPDATE stores SET empty_streak=0, status='active', last_ping=?,
+                 last_seen_at=?, last_error='' WHERE store_id=?""", (now, now, code))
+    return "active"
+
+
+def retention(c, days):
+    if days <= 0:
+        return 0
+    cutoff = int(time.time()) - days * 86400
+    n = c.execute("""DELETE FROM prices WHERE ts<? AND store_id IN
+                     (SELECT store_id FROM stores WHERE network=?)""", (cutoff, NET)).rowcount
+    c.commit()
+    return n
 
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--lat-min", dest="lat_min", type=float, default=54.75)
-    p.add_argument("--lat-max", dest="lat_max", type=float, default=57.00)
-    p.add_argument("--lon-min", dest="lon_min", type=float, default=35.20)
-    p.add_argument("--lon-max", dest="lon_max", type=float, default=40.25)
-    p.add_argument("--cell", type=float, default=0.40)
-    p.add_argument("--min-cell", dest="min_cell", type=float, default=0.02)
-    p.add_argument("--max-depth", dest="max_depth", type=int, default=7)
-    p.add_argument("--types", default="all")
-    p.add_argument("--probe-only", dest="probe_only", action="store_true")
-    p.add_argument("--out", default="/tmp/msk_region_magnit.json")
-    p.add_argument("--write", action="store_true")
+    p.add_argument("--city", default="")
+    p.add_argument("--batch", type=int, default=20)
+    p.add_argument("--pages", type=int, default=8, help="максимум страниц на точку")
+    p.add_argument("--until-pct", dest="until_pct", type=int, default=50)
+    p.add_argument("--dedup-hours", dest="dedup_hours", type=float, default=6.0)
+    p.add_argument("--retention-days", dest="retention_days", type=int, default=0)
+    p.add_argument("--once", action="store_true")
+    p.add_argument("--max-cycles", type=int, default=0)
     a = p.parse_args()
-    types = None if a.types == "all" else [x.strip() for x in a.types.split(",") if x.strip()]
-
-    print("=== HARVEST РЕГИОНА v1.2 ===", flush=True)
-    probe()
-    if a.probe_only:
-        return
-
-    print(f"\nквадрат {a.lat_min}–{a.lat_max} / {a.lon_min}–{a.lon_max} "
-          f"клетка={a.cell} типы={'ВСЕ (без фильтра)' if types is None else types}", flush=True)
-    found = {}
-    t0 = time.time()
-    step_lon = a.cell * 1.6
-    la = a.lat_min
-    while la < a.lat_max - 1e-9:
-        lo = a.lon_min
-        top = min(la + a.cell, a.lat_max)
-        while lo < a.lon_max - 1e-9:
-            right = min(lo + step_lon, a.lon_max)
-            walk(la, top, lo, right, found, 0, a.max_depth, a.min_cell, types, t0)
-            lo += step_lon
-        la += a.cell
-        print(f"── ряд {la:.2f}: всего {len(found)} | запросов {STATS['req']} "
-              f"| {int(time.time()-t0)}с", flush=True)
-
-    print(f"\nИТОГО: уникальных={len(found)} запросов={STATS['req']} "
-          f"клеток={STATS['cells']} дроблений={STATS['split']} пустых={STATS['empty']} "
-          f"пределов={STATS['limit']} время={int(time.time()-t0)}с", flush=True)
-    print("владельцы:", OWNERS, flush=True)
-    print("типы Магнита:", TYPES_SEEN, flush=True)
-    json.dump(found, open(a.out, "w"), ensure_ascii=False)
-
-    cities, districts = {}, {}
-    rows = []
-    for code, raw in found.items():
-        city, district = classify(raw)
-        s = m.normalize_store(code, raw)
-        cities[city] = cities.get(city, 0) + 1
-        if district:
-            districts[district] = districts.get(district, 0) + 1
-        rows.append((code, city, district, s))
-    print("по городам:", cities, flush=True)
-    print("топ районов:", sorted(districts.items(), key=lambda x: -x[1])[:12], flush=True)
+    window = int(a.dedup_hours * 3600)
 
     c = conn()
-    now = int(time.time())
-    new = upd = 0
-    for code, city, district, s in rows:
-        if c.execute("SELECT 1 FROM stores WHERE store_id=?", (code,)).fetchone():
-            if a.write:
-                c.execute("""UPDATE stores SET store_type=?, city=?, district=?,
-                             address=COALESCE(NULLIF(address,''),?) WHERE store_id=?""",
-                          (s["store_type"], city, district, s["address"], code))
-            upd += 1
+    migrate(c)
+    total = c.execute("SELECT COUNT(*) FROM stores WHERE network=?", (NET,)).fetchone()[0]
+    log(f"=== MAGNIT DAEMON v1.2 === магазинов: {total} | город={a.city or 'все'}")
+    log(f"батч={a.batch} порог={a.until_pct}% макс_страниц={a.pages} "
+        f"дедуп={a.dedup_hours}ч санити>{STOCK_SUSPECT} БД={db_size_mb()}МБ")
+
+    cycles = 0
+    g_ins = g_skip = g_susp = g_empty = g_pages = 0
+    while RUN:
+        stores = pick(c, a.batch, a.city)
+        if not stores:
+            log("магазинов нет — жду")
+            time.sleep(IDLE_SLEEP)
             continue
-        if a.write:
-            c.execute("""INSERT INTO stores
-                (store_id, sap_code, network, city, district, address, lon, lat,
-                 status, created_at, last_seen_at, store_type)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-                      (code, code, NET, city, district, s["address"], s["lon"], s["lat"],
-                       "expected", now, now, s["store_type"]))
-        new += 1
-    if a.write:
-        c.commit()
-    print(f"\n{'добавлено' if a.write else 'к добавлению'}: {new} | обновлено: {upd}", flush=True)
-    for r in c.execute("SELECT city, COUNT(*) n FROM stores WHERE network=? GROUP BY city ORDER BY n DESC", (NET,)):
-        print(f"  в БД {r['city']}: {r['n']}", flush=True)
-    print("X5:", c.execute("SELECT COUNT(*) FROM stores WHERE network='pyaterochka'").fetchone()[0], flush=True)
+        cycles += 1
+        c_ins = c_skip = c_susp = c_empty = c_pages = 0
+        for code, stype, es in stores:
+            if not RUN:
+                break
+            try:
+                items, pages = scan_store(code, stype, a.until_pct, a.pages)
+            except Exception as e:
+                log(f"{code} ошибка: {str(e)[:90]}")
+                time.sleep(5)
+                continue
+            now = int(time.time())
+            ins, skip, susp = write_items(c, code, items, now, window)
+            st = update_status(c, code, len(items), es, now)
+            c.commit()
+            c_ins += ins
+            c_skip += skip
+            c_susp += susp
+            c_pages += pages
+            if not items:
+                c_empty += 1
+            deep = sum(1 for x in items if (x["discount_pct"] or 0) >= a.until_pct)
+            log(f"{code} [{stype}] стр={pages} акц={len(items)} глуб={deep} "
+                f"+цен={ins} дубл={skip} подозр={susp} → {st}")
+            time.sleep(random.uniform(PAUSE_MIN, PAUSE_MAX))
+        g_ins += c_ins
+        g_skip += c_skip
+        g_susp += c_susp
+        g_empty += c_empty
+        g_pages += c_pages
+        done = c.execute("""SELECT COUNT(*) FROM stores WHERE network=?
+                            AND COALESCE(last_ping,0)>0""", (NET,)).fetchone()[0]
+        rows = c.execute("""SELECT COUNT(*) FROM prices p JOIN stores s ON s.store_id=p.store_id
+                            WHERE s.network=?""", (NET,)).fetchone()[0]
+        log(f"--- цикл {cycles}: +цен={c_ins} дубл={c_skip} страниц={c_pages} "
+            f"подозр={c_susp} пустых={c_empty} | пройдено {done}/{total} "
+            f"| строк={rows} | БД={db_size_mb()}МБ")
+        rm = retention(c, a.retention_days)
+        if rm:
+            log(f"ретенция: удалено {rm}")
+        if a.once or (a.max_cycles and cycles >= a.max_cycles):
+            break
+        time.sleep(random.uniform(3, 6))
+
+    log(f"ИТОГ: циклов={cycles} +цен={g_ins} дублей={g_skip} страниц={g_pages} "
+        f"подозр={g_susp} пустых={g_empty} БД={db_size_mb()}МБ")
     c.close()
-    print("режим: ЗАПИСЬ" if a.write else "режим: DRY-RUN", flush=True)
 
 
 if __name__ == "__main__":
