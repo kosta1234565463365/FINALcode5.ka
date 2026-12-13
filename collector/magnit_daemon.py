@@ -1,4 +1,4 @@
-# collector/magnit_daemon.py v1.3 — глубина 12, троттлинг пустых форматов и broken
+# collector/magnit_daemon.py v1.4 — глубина 12, троттлинг, санити остатков, флаг еды
 from __future__ import annotations
 
 import argparse
@@ -11,6 +11,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import magnit_api as m
+import magnit_food as food
 
 DB = os.environ.get("DB_PATH", "/opt/5ka_bot/5ka_data.db")
 NET = "magnit"
@@ -51,6 +52,10 @@ def migrate(c):
         c.execute("ALTER TABLE prices ADD COLUMN stock_suspect INTEGER DEFAULT 0")
         c.commit()
         log("миграция: prices.stock_suspect")
+    if "in_food" not in cols:
+        c.execute("ALTER TABLE prices ADD COLUMN in_food INTEGER DEFAULT -1")
+        c.commit()
+        log("миграция: prices.in_food")
     cols = [r[1] for r in c.execute("PRAGMA table_info(stores)")]
     if "store_type" not in cols:
         c.execute("ALTER TABLE stores ADD COLUMN store_type TEXT DEFAULT ''")
@@ -123,13 +128,16 @@ def upsert_product(c, plu, name, now):
 
 
 def write_items(c, code, items, now, window):
-    ins, skip, susp = 0, 0, 0
+    ins, skip, susp, edible = 0, 0, 0, 0
     for x in items:
         if not x["plu"] or x["price"] is None:
             continue
         stock = x["stock"]
         bad = 1 if isinstance(stock, (int, float)) and stock > STOCK_SUSPECT else 0
         susp += bad
+        f = food.classify(x["name"])
+        if f == 1:
+            edible += 1
         old = c.execute("""SELECT id FROM prices
             WHERE store_id=? AND plu=? AND price=? AND ts>? LIMIT 1""",
                         (code, x["plu"], x["price"], now - window)).fetchone()
@@ -137,13 +145,14 @@ def write_items(c, code, items, now, window):
             skip += 1
             continue
         c.execute("""INSERT INTO prices
-            (store_id, plu, regular, price, discount_pct, stock, source, promo_type, ts, stock_suspect)
-            VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (store_id, plu, regular, price, discount_pct, stock, source, promo_type,
+             ts, stock_suspect, in_food)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                   (code, x["plu"], x["old_price"], x["price"], x["discount_pct"],
-                   stock, "api", "card" if x["card_only"] else "promo", now, bad))
+                   stock, "api", "card" if x["card_only"] else "promo", now, bad, f))
         upsert_product(c, x["plu"], x["name"], now)
         ins += 1
-    return ins, skip, susp
+    return ins, skip, susp, edible
 
 
 def update_status(c, code, n_items, prev_es, now):
@@ -190,13 +199,13 @@ def main():
                         AND COALESCE(NULLIF(store_type,''),'MM')
                         IN ({",".join("?"*len(LOW_YIELD))})""",
                     (NET, *LOW_YIELD)).fetchone()[0]
-    log(f"=== MAGNIT DAEMON v1.3 === магазинов: {total} (малоурожайных {low}) | город={a.city or 'все'}")
+    log(f"=== MAGNIT DAEMON v1.4 === магазинов: {total} (малоурожайных {low}) | город={a.city or 'все'}")
     log(f"батч={a.batch} порог={a.until_pct}% макс_страниц={a.pages} "
         f"дедуп={a.dedup_hours}ч пустые_форматы={a.low_yield_hours}ч "
         f"санити>{STOCK_SUSPECT} БД={db_size_mb()}МБ")
 
     cycles = 0
-    g_ins = g_skip = g_susp = g_empty = g_pages = g_cap = 0
+    g_ins = g_skip = g_susp = g_empty = g_pages = g_cap = g_food = 0
     while RUN:
         stores = pick(c, a.batch, a.city, a.low_yield_hours)
         if not stores:
@@ -204,7 +213,7 @@ def main():
             time.sleep(IDLE_SLEEP)
             continue
         cycles += 1
-        c_ins = c_skip = c_susp = c_empty = c_pages = c_cap = 0
+        c_ins = c_skip = c_susp = c_empty = c_pages = c_cap = c_food = 0
         for code, stype, es in stores:
             if not RUN:
                 break
@@ -215,13 +224,14 @@ def main():
                 time.sleep(5)
                 continue
             now = int(time.time())
-            ins, skip, susp = write_items(c, code, items, now, window)
+            ins, skip, susp, edible = write_items(c, code, items, now, window)
             st = update_status(c, code, len(items), es, now)
             c.commit()
             c_ins += ins
             c_skip += skip
             c_susp += susp
             c_pages += pages
+            c_food += edible
             hit_cap = pages >= a.pages and items and all(
                 (x["discount_pct"] or 0) >= a.until_pct for x in items)
             if hit_cap:
@@ -230,8 +240,8 @@ def main():
                 c_empty += 1
             deep = sum(1 for x in items if (x["discount_pct"] or 0) >= a.until_pct)
             log(f"{code} [{stype}] стр={pages}{'⚠️ЛИМИТ' if hit_cap else ''} "
-                f"акц={len(items)} глуб={deep} +цен={ins} дубл={skip} "
-                f"подозр={susp} → {st}")
+                f"акц={len(items)} глуб={deep} еда={edible} +цен={ins} "
+                f"дубл={skip} подозр={susp} → {st}")
             time.sleep(random.uniform(PAUSE_MIN, PAUSE_MAX))
         g_ins += c_ins
         g_skip += c_skip
@@ -239,13 +249,14 @@ def main():
         g_empty += c_empty
         g_pages += c_pages
         g_cap += c_cap
+        g_food += c_food
         done = c.execute("""SELECT COUNT(*) FROM stores WHERE network=?
                             AND COALESCE(last_ping,0)>0""", (NET,)).fetchone()[0]
         rows = c.execute("""SELECT COUNT(*) FROM prices p JOIN stores s ON s.store_id=p.store_id
                             WHERE s.network=?""", (NET,)).fetchone()[0]
-        log(f"--- цикл {cycles}: +цен={c_ins} дубл={c_skip} страниц={c_pages} "
-            f"упоров={c_cap} подозр={c_susp} пустых={c_empty} | пройдено {done}/{total} "
-            f"| строк={rows} | БД={db_size_mb()}МБ")
+        log(f"--- цикл {cycles}: +цен={c_ins} еда={c_food} дубл={c_skip} "
+            f"страниц={c_pages} упоров={c_cap} подозр={c_susp} пустых={c_empty} "
+            f"| пройдено {done}/{total} | строк={rows} | БД={db_size_mb()}МБ")
         rm = retention(c, a.retention_days)
         if rm:
             log(f"ретенция: удалено {rm}")
@@ -253,8 +264,9 @@ def main():
             break
         time.sleep(random.uniform(3, 6))
 
-    log(f"ИТОГ: циклов={cycles} +цен={g_ins} дублей={g_skip} страниц={g_pages} "
-        f"упоров={g_cap} подозр={g_susp} пустых={g_empty} БД={db_size_mb()}МБ")
+    log(f"ИТОГ: циклов={cycles} +цен={g_ins} еда={g_food} дублей={g_skip} "
+        f"страниц={g_pages} упоров={g_cap} подозр={g_susp} пустых={g_empty} "
+        f"БД={db_size_mb()}МБ")
     c.close()
 
 
