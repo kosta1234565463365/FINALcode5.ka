@@ -1,4 +1,4 @@
-# collector/magnit_daemon.py v1.4 — глубина 12, троттлинг, санити остатков, флаг еды
+# collector/magnit_daemon.py v1.5 — категории в 18 канонов + backfill, глубина 12, санити
 from __future__ import annotations
 
 import argparse
@@ -12,6 +12,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import magnit_api as m
 import magnit_food as food
+import magnit_cats as cats
 
 DB = os.environ.get("DB_PATH", "/opt/5ka_bot/5ka_data.db")
 NET = "magnit"
@@ -40,7 +41,7 @@ def log(msg):
 
 
 def conn():
-    c = sqlite3.connect(DB, timeout=30)
+    c = sqlite3.connect(DB, timeout=60)
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA journal_mode=WAL")
     return c
@@ -71,6 +72,33 @@ def db_size_mb():
         except OSError:
             pass
     return round(t / 1048576, 1)
+
+
+def backfill_cats(c):
+    """Проставить канонические категории всем товарам Магнита. X5 не трогаем."""
+    rows = c.execute("""SELECT DISTINCT pr.plu, pr.name, pr.category_name
+        FROM products pr JOIN prices p ON p.plu=pr.plu
+        JOIN stores s ON s.store_id=p.store_id
+        WHERE s.network=?""", (NET,)).fetchall()
+    log(f"товаров Магнита к разметке: {len(rows)}")
+    upd, dist = [], {}
+    for r in rows:
+        cat = cats.category_of(r["name"])
+        if not cat:
+            continue
+        dist[cat] = dist.get(cat, 0) + 1
+        if cat != (r["category_name"] or ""):
+            upd.append((cat, r["plu"]))
+    c.executemany("UPDATE products SET category_name=? WHERE plu=?", upd)
+    c.commit()
+    log(f"обновлено категорий: {len(upd)}")
+    for cat in cats.CATS:
+        log(f"   {dist.get(cat, 0):>7}  {cat}")
+    left = c.execute("""SELECT COUNT(DISTINCT pr.plu) FROM products pr
+        JOIN prices p ON p.plu=pr.plu JOIN stores s ON s.store_id=p.store_id
+        WHERE s.network=? AND pr.category_name IN ('Магнит','')""", (NET,)).fetchone()[0]
+    log(f"осталось без канона: {left}")
+    log(f"X5 не тронут: {c.execute(chr(83)+'ELECT COUNT(*) FROM stores WHERE network=' + chr(39) + 'pyaterochka' + chr(39)).fetchone()[0]}")
 
 
 def pick(c, batch, city, low_hours):
@@ -118,13 +146,15 @@ def scan_store(code, stype, until_pct, max_pages):
 def upsert_product(c, plu, name, now):
     if not plu or not name:
         return
+    cat = cats.category_of(name) or "Сезонные и прочие"
     if c.execute("SELECT plu FROM products WHERE plu=?", (plu,)).fetchone():
-        c.execute("UPDATE products SET name=?, last_seen_at=? WHERE plu=?", (name, now, plu))
+        c.execute("""UPDATE products SET name=?, category_name=?, last_seen_at=?
+                     WHERE plu=?""", (name, cat, now, plu))
     else:
         c.execute("""INSERT INTO products
             (plu, barcode, name, category_id, category_name, img_url, first_seen_at, last_seen_at)
             VALUES (?,?,?,?,?,?,?,?)""",
-                  (plu, "", name, "", "Магнит", "", now, now))
+                  (plu, "", name, "", cat, "", now, now))
 
 
 def write_items(c, code, items, now, window):
@@ -187,6 +217,7 @@ def main():
     p.add_argument("--dedup-hours", dest="dedup_hours", type=float, default=6.0)
     p.add_argument("--low-yield-hours", dest="low_yield_hours", type=float, default=24.0)
     p.add_argument("--retention-days", dest="retention_days", type=int, default=0)
+    p.add_argument("--backfill-cats", dest="backfill_cats", action="store_true")
     p.add_argument("--once", action="store_true")
     p.add_argument("--max-cycles", type=int, default=0)
     a = p.parse_args()
@@ -194,12 +225,18 @@ def main():
 
     c = conn()
     migrate(c)
+    if a.backfill_cats:
+        log("=== РАЗМЕТКА КАТЕГОРИЙ МАГНИТА ===")
+        backfill_cats(c)
+        c.close()
+        return
+
     total = c.execute("SELECT COUNT(*) FROM stores WHERE network=?", (NET,)).fetchone()[0]
     low = c.execute(f"""SELECT COUNT(*) FROM stores WHERE network=?
                         AND COALESCE(NULLIF(store_type,''),'MM')
                         IN ({",".join("?"*len(LOW_YIELD))})""",
                     (NET, *LOW_YIELD)).fetchone()[0]
-    log(f"=== MAGNIT DAEMON v1.4 === магазинов: {total} (малоурожайных {low}) | город={a.city or 'все'}")
+    log(f"=== MAGNIT DAEMON v1.5 === магазинов: {total} (малоурожайных {low}) | город={a.city or 'все'}")
     log(f"батч={a.batch} порог={a.until_pct}% макс_страниц={a.pages} "
         f"дедуп={a.dedup_hours}ч пустые_форматы={a.low_yield_hours}ч "
         f"санити>{STOCK_SUSPECT} БД={db_size_mb()}МБ")
