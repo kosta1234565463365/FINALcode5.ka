@@ -1,7 +1,8 @@
-# collector/runner.py v4.3 CANON — v4.2 + OSM-точки не сканируются волнами/прозвоном/обслуживанием
+# collector/runner.py v4.4 CANON — изоляция сетей: X5-коллектор трогает только pyaterochka
 import time, logging, sys, json, gc, re, subprocess
 from datetime import datetime
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import db, tasks, notify
 from core.config import (MSK, CLEANUP_TIME, CLEANUP_DAYS, BACKUP_TIME, WATCHDOG_EMPTY,
@@ -15,6 +16,7 @@ from utils import geo
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(levelname)s: %(message)s")
 logger = logging.getLogger("runner")
 HOST = "https://5ka.ru/"
+NET = "pyaterochka"
 
 
 def _now(): return datetime.now(MSK)
@@ -26,6 +28,17 @@ def _ram_mb():
             if line.startswith("MemAvailable:"):
                 return int(line.split()[1]) // 1024
     return 0
+
+
+def _x5(rows):
+    """Оставить только точки Пятёрочки (сеть может быть пустой у старых записей)."""
+    out = []
+    for r in rows:
+        d = dict(r)
+        net = (d.get("network") or NET).lower()
+        if net == NET and not str(d.get("store_id", "")).startswith("OSM"):
+            out.append(d)
+    return out
 
 
 def _save_spuid(bm):
@@ -74,21 +87,22 @@ def _refresh_session(bm, tries=3):
 
 def full_stores():
     c = db.get_conn()
-    rows = c.execute("""SELECT DISTINCT s.store_id, s.address FROM stores s
-                        WHERE s.store_id NOT LIKE 'OSM%' AND (s.status='active' OR s.store_id IN (
-                        SELECT us.store_id FROM user_stores us JOIN users u ON u.user_id=us.user_id
-                        WHERE u.active_until > ?))""", (db.now_ts(),)).fetchall()
+    rows = c.execute("""SELECT DISTINCT s.store_id, s.address, s.network FROM stores s
+        WHERE s.network=? AND s.store_id NOT LIKE 'OSM%' AND (s.status='active' OR s.store_id IN (
+            SELECT us.store_id FROM user_stores us JOIN users u ON u.user_id=us.user_id
+            WHERE u.active_until > ?))""", (NET, db.now_ts())).fetchall()
     c.close()
     if not rows:
-        rows = [r for r in db.stores_by_status("active") + db.stores_by_status("expected")
-                if not r["store_id"].startswith("OSM")]
-    return [(r["store_id"], r["address"]) for r in rows]
+        rows = _x5(db.stores_by_status("active") + db.stores_by_status("expected"))
+        return [(r["store_id"], r["address"]) for r in rows]
+    return [(r["store_id"], r["address"]) for r in _x5(rows)]
 
 
 def full_pass(f, bm):
     stores = full_stores()
     if not stores:
-        logger.warning("[Runner] нет магазинов"); return 0
+        logger.warning("[Runner] нет магазинов Пятёрочки"); return 0
+    logger.info(f"[Runner] магазинов в круге: {len(stores)} (только {NET})")
     total = 0
     for sid, addr in stores:
         try:
@@ -107,7 +121,10 @@ def full_pass(f, bm):
 
 def point_pass(f):
     c = db.get_conn()
-    rows = c.execute("SELECT store_id, plu FROM deals WHERE status IN ('active','paused_stock') AND last_ts >= ?", (db.now_ts() - 36 * 3600,)).fetchall()
+    rows = c.execute("""SELECT d.store_id, d.plu FROM deals d
+        JOIN stores s ON s.store_id=d.store_id
+        WHERE s.network=? AND d.status IN ('active','paused_stock') AND d.last_ts >= ?""",
+                     (NET, db.now_ts() - 36 * 3600)).fetchall()
     c.close()
     by = {}
     for r in rows:
@@ -142,10 +159,7 @@ def _geo_stores(f, bm, lon, lat):
                 break
             try:
                 t = r.get("t")
-                if isinstance(t, str):
-                    data = json.loads(t or "[]")
-                else:
-                    data = t or []
+                data = json.loads(t or "[]") if isinstance(t, str) else (t or [])
             except Exception as e:
                 logger.warning(f"[Runner] geo parse error: {e}")
                 break
@@ -177,7 +191,7 @@ def discover_pending(f, bm):
         slon = float(s.get("lon") or s.get("longitude") or coords[0])
         slat = float(s.get("lat") or s.get("latitude") or coords[1])
         cty = str(s.get("store_city") or s.get("city") or "Москва")
-        db.upsert_store(real, real, cty, a, slon, slat)
+        db.upsert_store(real, real, cty, a, slon, slat, network=NET)
         db.set_store_status(real, "expected", "system", None, "активирован по ссылке")
         c = db.get_conn()
         c.execute("DELETE FROM stores WHERE store_id=?", (sid,))
@@ -189,32 +203,29 @@ def discover_pending(f, bm):
 
 def status_maintenance(f):
     now = db.now_ts()
-    for s in db.stores_by_status("active"):
-        if s["store_id"].startswith("OSM"):
-            continue
+    for s in _x5(db.stores_by_status("active")):
         if now - (s["last_seen_at"] or 0) > ACTIVE_NODATA_DAYS * 86400:
             if not f.ping_store(s["store_id"]):
                 time.sleep(300)
                 if not f.ping_store(s["store_id"]):
                     db.set_store_status(s["store_id"], "alarm", "system", None, "нет связи 2 дня + 2 пинга")
-    for s in db.stores_by_status("expected"):
-        if s["store_id"].startswith("OSM"):
-            continue
+    for s in _x5(db.stores_by_status("expected")):
         if now - (s["last_ping"] or s["created_at"]) > EXPECTED_PING_DAYS * 86400:
             if not f.ping_store(s["store_id"]):
                 time.sleep(300)
                 if not f.ping_store(s["store_id"]):
                     db.set_store_status(s["store_id"], "alarm", "system", None, "ожидающий: нет ответа на пинг")
-    for s in db.stores_by_status("alarm"):
-        if s["store_id"].startswith("OSM"):
-            continue
+    for s in _x5(db.stores_by_status("alarm")):
         f.ping_store(s["store_id"])
         c = db.get_conn()
-        n = c.execute("SELECT COUNT(*) c FROM store_status_history WHERE store_id=? AND to_status='alarm' AND ts>=?",
+        n = c.execute("""SELECT COUNT(*) c FROM store_status_history
+            WHERE store_id=? AND to_status='alarm' AND ts>=?""",
                       (s["store_id"], now - CHRONIC_DAYS * 86400)).fetchone()["c"]
         c.close()
         if n >= CHRONIC_COUNT and s["chronic_count"] < n:
-            c = db.get_conn(); c.execute("UPDATE stores SET chronic_count=? WHERE store_id=?", (n, s["store_id"])); c.commit(); c.close()
+            c = db.get_conn()
+            c.execute("UPDATE stores SET chronic_count=? WHERE store_id=?", (n, s["store_id"]))
+            c.commit(); c.close()
             db.add_alert(f"🔁 {s['store_id']}: хронический будильник ({n} за 30д)", "warn", s["store_id"])
 
 
@@ -238,24 +249,28 @@ def run_tasks(f, bm):
             db.sset("ram_clean_result", str(max(0, after - before)))
         elif t["task_type"] == "mass_call":
             city = p.get("city", ""); pct = p.get("pct", 30)
-            stores = [s for s in db.stores_by_status("active") + db.stores_by_status("expected")
-                      if s["city"] == city and not s["store_id"].startswith("OSM")]
+            stores = [s for s in _x5(db.stores_by_status("active") + db.stores_by_status("expected"))
+                      if s["city"] == city]
             total = len(stores) or 1
             data = []; start = time.monotonic()
             for i, s in enumerate(stores):
                 f.scan_store(s["store_id"])
                 c2 = db.get_conn()
-                rows = c2.execute("SELECT plu, price, discount_pct FROM deals WHERE store_id=? AND status='active'", (s["store_id"],)).fetchall()
+                rows = c2.execute("SELECT plu, price, discount_pct FROM deals WHERE store_id=? AND status='active'",
+                                  (s["store_id"],)).fetchall()
                 c2.close()
                 for r in rows:
                     if r["discount_pct"] >= pct:
-                        data.append({"store": s["store_id"], "addr": s["address"], "plu": r["plu"], "pct": r["discount_pct"]})
+                        data.append({"store": s["store_id"], "addr": s["address"],
+                                     "plu": r["plu"], "pct": r["discount_pct"]})
                 done = i + 1; el = time.monotonic() - start
-                db.sset(f"call_progress:{city}", json.dumps({"pct": int(done * 100 / total), "eta": int(el / done * (total - done)),
-                                                             "done": done, "total": total, "status": "run"}))
-            time.sleep(CALL_TAIL_S)
+                db.sset(f"call_progress:{city}", json.dumps({
+                    "pct": int(done * 100 / total), "eta": int(el / done * (total - done)),
+                    "done": done, "total": total, "status": "run"}))
+                time.sleep(CALL_TAIL_S)
             db.sset(f"call_data:{city}", json.dumps(data))
-            db.sset(f"call_progress:{city}", json.dumps({"pct": 100, "eta": 0, "done": total, "total": total, "status": "done"}))
+            db.sset(f"call_progress:{city}", json.dumps({
+                "pct": 100, "eta": 0, "done": total, "total": total, "status": "done"}))
             tasks.barrier_off()
         tasks.finish(t["id"], True)
     except Exception as e:
@@ -263,17 +278,32 @@ def run_tasks(f, bm):
 
 
 def cleanup_job():
+    """Чистка и базлайны ТОЛЬКО по Пятёрочке. История Магнита не трогается."""
+    cutoff = db.now_ts() - CLEANUP_DAYS * 86400
     c = db.get_conn()
-    cur = c.execute("DELETE FROM prices WHERE ts < ?", (db.now_ts() - CLEANUP_DAYS * 86400,))
-    c.commit(); c.close()
-    n = baselines.recompute_all()
-    logger.info(f"[Runner] очистка: {cur.rowcount} записей, баз пересчитано {n}")
+    cur = c.execute("""DELETE FROM prices WHERE ts < ? AND store_id IN
+                       (SELECT store_id FROM stores WHERE network=?)""", (cutoff, NET))
+    removed = cur.rowcount
+    c.commit()
+    rows = c.execute("""SELECT p.store_id, p.plu, p.regular, p.price, p.promo_type
+        FROM prices p JOIN stores s ON s.store_id=p.store_id
+        WHERE s.network=? AND p.ts=(SELECT MAX(ts) FROM prices x
+            WHERE x.store_id=p.store_id AND x.plu=p.plu) LIMIT 5000""", (NET,)).fetchall()
+    c.close()
+    n = 0
+    for r in rows:
+        try:
+            baselines.compute(r["store_id"], r["plu"], r["regular"], r["price"], r["promo_type"] or "")
+            n += 1
+        except Exception as e:
+            logger.warning(f"[Runner] baseline {r['store_id']}/{r['plu']}: {e}")
+    logger.info(f"[Runner] очистка {NET}: {removed} записей, баз пересчитано {n}")
 
 
 def main():
     db.init_schema()
     scheduler.ensure_today_schedule()
-    logger.info("=== 5ka-collector v4.3 запущен ===")
+    logger.info("=== 5ka-collector v4.4 запущен (изоляция сетей) ===")
     subprocess.run(["pkill", "-f", "camoufox"], capture_output=True)
     subprocess.run(["pkill", "-f", "firefox"], capture_output=True)
     time.sleep(2)
@@ -285,6 +315,7 @@ def main():
             logger.error(f"[Runner] стартовый прогрев: {e}")
     else:
         logger.info("[Runner] ночь: браузер не стартуем (экономия RAM)")
+
     last_cleanup = last_backup = last_maint = last_keepalive = last_discover = ""
     empty_streak = 0
     try:
@@ -350,7 +381,7 @@ def main():
                     empty_streak = empty_streak + 1 if not total else 0
                     if empty_streak >= WATCHDOG_EMPTY:
                         db.add_alert("🛍 WATCHDOG: 3 пустых прохода парсера подряд!", "critical", critical=1)
-                    empty_streak = 0
+                        empty_streak = 0
                 cnt = notify.build_notifications()
                 logger.info(f"[Runner] уведомлений поставлено: {cnt}")
             except Exception as e:
