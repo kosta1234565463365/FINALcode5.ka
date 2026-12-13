@@ -1,4 +1,4 @@
-# collector/magnit_daemon.py v1.0 — фоновый сбор Магнита: ротация, дедуп, санити остатков
+# collector/magnit_daemon.py v1.1 — фоновый сбор Магнита: ротация, дедуп 6ч, санити, объём
 from __future__ import annotations
 
 import argparse
@@ -17,13 +17,9 @@ NET = "magnit"
 
 PAUSE_MIN = 1.5
 PAUSE_MAX = 2.5
-BATCH = 10
-PAGES = 2
-CITY = ""
 STOCK_SUSPECT = 500
 EMPTY_ALARM = 3
 EMPTY_BROKEN = 10
-DEDUP_WINDOW = 3600
 IDLE_SLEEP = 60
 
 RUN = True
@@ -63,8 +59,20 @@ def migrate(c):
         log("миграция: stores.store_type добавлена")
 
 
+def db_size_mb():
+    total = 0
+    for suf in ("", "-wal", "-shm"):
+        p = DB + suf
+        try:
+            total += os.path.getsize(p)
+        except OSError:
+            pass
+    return round(total / 1048576, 1)
+
+
 def pick(c, batch, city):
-    q = """SELECT store_id, COALESCE(store_type,'MM') st, COALESCE(empty_streak,0) es
+    q = """SELECT store_id, COALESCE(NULLIF(store_type,''),'MM') st,
+                  COALESCE(empty_streak,0) es
            FROM stores WHERE network=?"""
     args = [NET]
     if city:
@@ -87,7 +95,7 @@ def upsert_product(c, plu, name, now):
                   (plu, "", name, "", "Магнит", "", now, now))
 
 
-def write_items(c, code, items, now):
+def write_items(c, code, items, now, window):
     ins, skip, susp = 0, 0, 0
     for x in items:
         if not x["plu"] or x["price"] is None:
@@ -97,7 +105,7 @@ def write_items(c, code, items, now):
         susp += bad
         old = c.execute("""SELECT id FROM prices
             WHERE store_id=? AND plu=? AND price=? AND ts>? LIMIT 1""",
-                        (code, x["plu"], x["price"], now - DEDUP_WINDOW)).fetchone()
+                        (code, x["plu"], x["price"], now - window)).fetchone()
         if old:
             skip += 1
             continue
@@ -124,24 +132,38 @@ def update_status(c, code, n_items, prev_es, now):
     return 0, "active"
 
 
+def retention(c, days):
+    if days <= 0:
+        return 0
+    cutoff = int(time.time()) - days * 86400
+    n = c.execute("""DELETE FROM prices WHERE ts<? AND store_id IN
+                     (SELECT store_id FROM stores WHERE network=?)""",
+                  (cutoff, NET)).rowcount
+    c.commit()
+    return n
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--city", default=CITY)
-    p.add_argument("--batch", type=int, default=BATCH)
-    p.add_argument("--pages", type=int, default=PAGES)
-    p.add_argument("--once", action="store_true", help="один проход батча и выход")
+    p.add_argument("--city", default="")
+    p.add_argument("--batch", type=int, default=20)
+    p.add_argument("--pages", type=int, default=2)
+    p.add_argument("--dedup-hours", dest="dedup_hours", type=float, default=6.0)
+    p.add_argument("--retention-days", dest="retention_days", type=int, default=0)
+    p.add_argument("--once", action="store_true")
     p.add_argument("--max-cycles", type=int, default=0)
     a = p.parse_args()
+    window = int(a.dedup_hours * 3600)
 
     c = conn()
     migrate(c)
     total = c.execute("SELECT COUNT(*) FROM stores WHERE network=?", (NET,)).fetchone()[0]
-    log(f"=== MAGNIT DAEMON v1.0 === магазинов в базе: {total} | город={a.city or 'все'}")
+    log(f"=== MAGNIT DAEMON v1.1 === магазинов: {total} | город={a.city or 'все'}")
     log(f"батч={a.batch} страниц={a.pages} пауза={PAUSE_MIN}-{PAUSE_MAX}с "
-        f"санити_остаток>{STOCK_SUSPECT}")
+        f"дедуп={a.dedup_hours}ч санити>{STOCK_SUSPECT} БД={db_size_mb()}МБ")
 
     cycles = 0
-    grand_ins = grand_susp = grand_empty = 0
+    grand_ins = grand_skip = grand_susp = grand_empty = 0
     while RUN:
         stores = pick(c, a.batch, a.city)
         if not stores:
@@ -149,7 +171,6 @@ def main():
             time.sleep(IDLE_SLEEP)
             continue
         cycles += 1
-        now = int(time.time())
         c_ins = c_skip = c_susp = c_empty = 0
         for code, stype, es in stores:
             if not RUN:
@@ -162,7 +183,7 @@ def main():
                 time.sleep(5)
                 continue
             now = int(time.time())
-            ins, skip, susp = write_items(c, code, items, now)
+            ins, skip, susp = write_items(c, code, items, now, window)
             new_es, status = update_status(c, code, len(items), es, now)
             c.commit()
             c_ins += ins
@@ -171,22 +192,28 @@ def main():
             if not items:
                 c_empty += 1
             deep = sum(1 for x in items if (x["discount_pct"] or 0) >= 50)
-            log(f"{code} [{stype}] акц={len(items)} глубоких={deep} "
+            log(f"{code} [{stype}] акц={len(items)} глуб={deep} "
                 f"+цен={ins} дубл={skip} подозр={susp} → {status}")
             time.sleep(random.uniform(PAUSE_MIN, PAUSE_MAX))
         grand_ins += c_ins
+        grand_skip += c_skip
         grand_susp += c_susp
         grand_empty += c_empty
         done = c.execute("""SELECT COUNT(*) FROM stores WHERE network=?
                             AND COALESCE(last_ping,0)>0""", (NET,)).fetchone()[0]
-        log(f"--- цикл {cycles}: +цен={c_ins} дубл={c_skip} подозр={c_susp} "
-            f"пустых={c_empty} | пройдено {done}/{total} | всего +цен={grand_ins}")
+        rows = c.execute("""SELECT COUNT(*) FROM prices p JOIN stores s ON s.store_id=p.store_id
+                            WHERE s.network=?""", (NET,)).fetchone()[0]
+        log(f"--- цикл {cycles}: +цен={c_ins} дубл={c_skip} подозр={c_susp} пустых={c_empty} "
+            f"| пройдено {done}/{total} | строк Магнита={rows} | БД={db_size_mb()}МБ")
+        removed = retention(c, a.retention_days)
+        if removed:
+            log(f"ретенция: удалено старых строк {removed}")
         if a.once or (a.max_cycles and cycles >= a.max_cycles):
             break
         time.sleep(random.uniform(3, 6))
 
-    log(f"ИТОГ: циклов={cycles} +цен={grand_ins} подозрительных={grand_susp} "
-        f"пустых точек={grand_empty}")
+    log(f"ИТОГ: циклов={cycles} +цен={grand_ins} дублей={grand_skip} "
+        f"подозрительных={grand_susp} пустых={grand_empty} БД={db_size_mb()}МБ")
     c.close()
 
 
