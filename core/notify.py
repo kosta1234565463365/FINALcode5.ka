@@ -1,13 +1,16 @@
-# core/notify.py v2.0 CANON — генератор уведомлений после прохода парсера
+# core/notify.py v2.1 CANON — генератор уведомлений после прохода парсера + санити остатков
 from datetime import datetime
 from core import db
 from core.config import (MSK, ANTIDUP_DROP, RESTOCK_MIN, RESTOCK_DELTA,
                          MORNING_STOCK_MIN, OPEN_STOCK_MIN, MASS_SHARE, MASS_CRITICAL_PCT)
 
+
 def _hour(): return datetime.now(MSK).hour
+
 
 def _stop_hit(stop, name):
     return bool(stop) and any(w.strip().lower() in name.lower() for w in stop.split(",") if w.strip())
+
 
 def _classify(regular, price, base, promo):
     """Возвращает (kind, tag, real_pct, base_used)."""
@@ -20,6 +23,7 @@ def _classify(regular, price, base, promo):
             real = round((1 - price / base) * 100)
             return "hidden", f"⚡️ СКРЫТЫЙ ОБВАЛ (-{real}%)", real, base
     return "real", f"🔥 СКИДКА -{pct_claim}%", pct_claim, regular
+
 
 def build_notifications() -> int:
     hour = _hour()
@@ -37,9 +41,10 @@ def build_notifications() -> int:
         if not sids: continue
         last = conn.execute("SELECT MAX(created_at) t FROM notifications WHERE user_id=?", (uid,)).fetchone()["t"] or 0
         rows = conn.execute("""SELECT p.store_id,p.plu,p.regular,p.price,p.discount_pct,p.stock,p.promo_type,p.ts,
-                pr.name,pr.category_name,pr.img_url,s.address
+            pr.name,pr.category_name,pr.img_url,s.address
             FROM prices p JOIN products pr ON pr.plu=p.plu JOIN stores s ON s.store_id=p.store_id
             WHERE p.store_id IN (%s) AND p.ts>? AND p.stock>0 AND p.regular>p.price
+              AND COALESCE(p.stock_suspect,0)=0
             ORDER BY p.ts DESC""" % ",".join("?"*len(sids)), (*sids, last)).fetchall()
         radars = [r for r in db.list_radar(uid) if r["enabled"]]
         for r in rows:
@@ -50,13 +55,11 @@ def build_notifications() -> int:
             base = b["baseline_price"] if b else r["regular"]
             kind, tag, pct, base_used = _classify(r["regular"], r["price"], base, r["promo_type"])
             old_deal = db.upsert_deal(r["store_id"], r["plu"], r["price"], r["regular"], r["stock"], r["promo_type"] or "")
-            # пополнение остатка
             if old_deal and r["stock"] > old_deal["stock"] and (r["stock"] >= RESTOCK_MIN or r["stock"] - old_deal["stock"] > RESTOCK_DELTA):
                 db.push_notification(uid, r["store_id"], r["address"], r["plu"], name, r["regular"], r["price"],
-                    pct, r["stock"], 0, r["img_url"] or "", "📦 ПОПОЛНЕНИЕ ОСТАТКА", "restock")
+                                     pct, r["stock"], 0, r["img_url"] or "", "📦 ПОПОЛНЕНИЕ ОСТАТКА", "restock")
                 added += 1
                 continue
-            # утро
             if wave == "morning7":
                 is_new = old_deal is None
                 if not is_new and r["stock"] <= MORNING_STOCK_MIN: continue
@@ -65,13 +68,11 @@ def build_notifications() -> int:
                 if r["stock"] < OPEN_STOCK_MIN:
                     db.set_deal_status(r["store_id"], r["plu"], "paused_stock"); continue
                 tag = "❗ Скидка ещё актуальна"
-            # радар приоритетнее порога
             hit_radar = any((rd["query"] == r["plu"].lower() or rd["query"] in name.lower()) for rd in radars)
             if hit_radar and pct >= radpct:
                 tag = f"🎯 РАДАР (-{pct}%)"
             elif not hit_radar and pct < seeker and kind != "hidden":
                 continue
-            # антидубль
             dup = conn.execute("SELECT price FROM active_alerts WHERE user_id=? AND store_id=? AND plu=?",
                                (uid, r["store_id"], r["plu"])).fetchone()
             if dup and r["price"] >= dup["price"] * (1 - ANTIDUP_DROP) and wave == "normal":
@@ -85,6 +86,7 @@ def build_notifications() -> int:
     conn.close()
     added += _mass_discount_alerts()
     return added
+
 
 def _mass_discount_alerts() -> int:
     conn = db.get_conn()
