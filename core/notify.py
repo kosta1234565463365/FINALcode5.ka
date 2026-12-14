@@ -1,4 +1,4 @@
-# core/notify.py v2.1 CANON — генератор уведомлений после прохода парсера + санити остатков
+# core/notify.py v2.2 CANON — генератор уведомлений: latest-per-pair, лимит, NULL-остаток, Магнит
 from datetime import datetime
 from core import db
 from core.config import (MSK, ANTIDUP_DROP, RESTOCK_MIN, RESTOCK_DELTA,
@@ -6,6 +6,13 @@ from core.config import (MSK, ANTIDUP_DROP, RESTOCK_MIN, RESTOCK_DELTA,
 
 
 def _hour(): return datetime.now(MSK).hour
+
+
+def _cap():
+    try:
+        return max(1, int(db.sget("notify_cap", "30") or 30))
+    except Exception:
+        return 30
 
 
 def _stop_hit(stop, name):
@@ -25,9 +32,39 @@ def _classify(regular, price, base, promo):
     return "real", f"🔥 СКИДКА -{pct_claim}%", pct_claim, regular
 
 
-def build_notifications() -> int:
+def _reg_price(r):
+    """Магнит иногда не отдаёт oldPrice — восстанавливаем из процента."""
+    price = float(r["price"] or 0)
+    reg = float(r["regular"] or 0)
+    pct = float(r["discount_pct"] or 0)
+    if reg <= price and 0 < pct < 100 and price > 0:
+        reg = round(price / (1 - pct / 100.0), 2)
+    return reg, price
+
+
+def _candidates(conn, sids, since, limit):
+    ph = ",".join("?" * len(sids))
+    return conn.execute(f"""
+        WITH last AS (SELECT store_id, plu, MAX(ts) mts FROM prices
+                      WHERE store_id IN ({ph}) GROUP BY store_id, plu)
+        SELECT p.store_id, p.plu, p.regular, p.price, p.discount_pct, p.stock,
+               p.promo_type, p.ts, pr.name, pr.category_name, pr.img_url, s.address
+        FROM prices p
+        JOIN last l ON l.store_id=p.store_id AND l.plu=p.plu AND l.mts=p.ts
+        JOIN products pr ON pr.plu=p.plu
+        JOIN stores s ON s.store_id=p.store_id
+        WHERE p.store_id IN ({ph}) AND p.ts>?
+          AND (p.stock IS NULL OR p.stock>0)
+          AND COALESCE(p.stock_suspect,0)=0
+          AND p.price>0
+        ORDER BY p.discount_pct DESC, p.price ASC
+        LIMIT ?""", (*sids, *sids, since, limit)).fetchall()
+
+
+def build_notifications(dry=False) -> int:
     hour = _hour()
     wave = "morning7" if hour == 7 else ("morning8" if hour == 8 else "normal")
+    cap = _cap()
     conn = db.get_conn()
     users = conn.execute("SELECT * FROM users WHERE role='user' AND active_until>?", (db.now_ts(),)).fetchall()
     added = 0
@@ -37,54 +74,76 @@ def build_notifications() -> int:
         radpct = u["radar_pct"] or 5
         cats = db.cats_on(u)
         stop = u["stop_words"] or ""
-        sids = [r["store_id"] for r in conn.execute("SELECT store_id FROM user_stores WHERE user_id=?", (uid,))]
-        if not sids: continue
-        last = conn.execute("SELECT MAX(created_at) t FROM notifications WHERE user_id=?", (uid,)).fetchone()["t"] or 0
-        rows = conn.execute("""SELECT p.store_id,p.plu,p.regular,p.price,p.discount_pct,p.stock,p.promo_type,p.ts,
-            pr.name,pr.category_name,pr.img_url,s.address
-            FROM prices p JOIN products pr ON pr.plu=p.plu JOIN stores s ON s.store_id=p.store_id
-            WHERE p.store_id IN (%s) AND p.ts>? AND p.stock>0 AND p.regular>p.price
-              AND COALESCE(p.stock_suspect,0)=0
-            ORDER BY p.ts DESC""" % ",".join("?"*len(sids)), (*sids, last)).fetchall()
+        sids = [r["store_id"] for r in conn.execute(
+            "SELECT store_id FROM user_stores WHERE user_id=?", (uid,))]
+        if not sids:
+            continue
+        last = conn.execute("SELECT MAX(created_at) t FROM notifications WHERE user_id=?",
+                            (uid,)).fetchone()["t"] or 0
+        rows = _candidates(conn, sids, last, cap * 6)
         radars = [r for r in db.list_radar(uid) if r["enabled"]]
+        mine = 0
         for r in rows:
+            if mine >= cap:
+                break
             name, cat = r["name"] or "", r["category_name"] or ""
-            if _stop_hit(stop, name): continue
-            if cat and cats and cat not in cats: continue
+            if _stop_hit(stop, name):
+                continue
+            if cat and cats and cat not in cats:
+                continue
+            reg, price = _reg_price(r)
+            if reg <= price:
+                continue
+            stock = r["stock"] if r["stock"] is not None else 0
             b = db.get_baseline(r["store_id"], r["plu"])
-            base = b["baseline_price"] if b else r["regular"]
-            kind, tag, pct, base_used = _classify(r["regular"], r["price"], base, r["promo_type"])
-            old_deal = db.upsert_deal(r["store_id"], r["plu"], r["price"], r["regular"], r["stock"], r["promo_type"] or "")
-            if old_deal and r["stock"] > old_deal["stock"] and (r["stock"] >= RESTOCK_MIN or r["stock"] - old_deal["stock"] > RESTOCK_DELTA):
-                db.push_notification(uid, r["store_id"], r["address"], r["plu"], name, r["regular"], r["price"],
-                                     pct, r["stock"], 0, r["img_url"] or "", "📦 ПОПОЛНЕНИЕ ОСТАТКА", "restock")
+            base = b["baseline_price"] if b else reg
+            kind, tag, pct, base_used = _classify(reg, price, base, r["promo_type"])
+            if dry:
+                mine += 1
                 added += 1
                 continue
+            old_deal = db.upsert_deal(r["store_id"], r["plu"], price, reg, stock, r["promo_type"] or "")
+            # пополнение остатка
+            if old_deal and stock > (old_deal["stock"] or 0) and (
+                    stock >= RESTOCK_MIN or stock - (old_deal["stock"] or 0) > RESTOCK_DELTA):
+                db.push_notification(uid, r["store_id"], r["address"], r["plu"], name, reg, price,
+                                     pct, stock, 0, r["img_url"] or "",
+                                     "📦 ПОПОЛНЕНИЕ ОСТАТКА", "restock")
+                added += 1
+                mine += 1
+                continue
+            # утро
             if wave == "morning7":
                 is_new = old_deal is None
-                if not is_new and r["stock"] <= MORNING_STOCK_MIN: continue
+                if not is_new and stock <= MORNING_STOCK_MIN:
+                    continue
                 tag = "🌅 НОВАЯ УТРЕННЯЯ СКИДКА" if is_new else "🌅 ВЧЕРАШНЯЯ СКИДКА"
             elif wave == "morning8":
-                if r["stock"] < OPEN_STOCK_MIN:
-                    db.set_deal_status(r["store_id"], r["plu"], "paused_stock"); continue
+                if stock < OPEN_STOCK_MIN:
+                    db.set_deal_status(r["store_id"], r["plu"], "paused_stock")
+                    continue
                 tag = "❗ Скидка ещё актуальна"
+            # радар приоритетнее порога
             hit_radar = any((rd["query"] == r["plu"].lower() or rd["query"] in name.lower()) for rd in radars)
             if hit_radar and pct >= radpct:
                 tag = f"🎯 РАДАР (-{pct}%)"
             elif not hit_radar and pct < seeker and kind != "hidden":
                 continue
+            # антидубль
             dup = conn.execute("SELECT price FROM active_alerts WHERE user_id=? AND store_id=? AND plu=?",
                                (uid, r["store_id"], r["plu"])).fetchone()
-            if dup and r["price"] >= dup["price"] * (1 - ANTIDUP_DROP) and wave == "normal":
+            if dup and price >= dup["price"] * (1 - ANTIDUP_DROP) and wave == "normal":
                 continue
-            db.push_notification(uid, r["store_id"], r["address"], r["plu"], name, base_used, r["price"],
-                                 pct, r["stock"], 0, r["img_url"] or "", tag, kind)
+            db.push_notification(uid, r["store_id"], r["address"], r["plu"], name, base_used, price,
+                                 pct, stock, 0, r["img_url"] or "", tag, kind)
             conn.execute("INSERT OR REPLACE INTO active_alerts (user_id,store_id,plu,price,ts) VALUES(?,?,?,?,?)",
-                         (uid, r["store_id"], r["plu"], r["price"], db.now_ts()))
+                         (uid, r["store_id"], r["plu"], price, db.now_ts()))
             conn.commit()
             added += 1
+            mine += 1
     conn.close()
-    added += _mass_discount_alerts()
+    if not dry:
+        added += _mass_discount_alerts()
     return added
 
 
@@ -93,18 +152,46 @@ def _mass_discount_alerts() -> int:
     cities = [r["city"] for r in conn.execute("SELECT DISTINCT city FROM stores WHERE status='active'")]
     n = 0
     for city in cities:
-        total = conn.execute("SELECT COUNT(*) c FROM stores WHERE city=? AND status='active'", (city,)).fetchone()["c"]
-        if total == 0: continue
+        total = conn.execute("SELECT COUNT(*) c FROM stores WHERE city=? AND status='active'",
+                             (city,)).fetchone()["c"]
+        if total == 0:
+            continue
         rows = conn.execute("""SELECT d.plu, d.price, pr.name, COUNT(DISTINCT d.store_id) cnt
             FROM deals d JOIN stores s ON s.store_id=d.store_id JOIN products pr ON pr.plu=d.plu
             WHERE s.city=? AND s.status='active' AND d.status='active'
             GROUP BY d.plu, d.price HAVING cnt > ?""", (city, total * MASS_SHARE)).fetchall()
         for r in rows:
             pct = 0
-            d = conn.execute("SELECT regular,price FROM deals WHERE plu=? AND price=? LIMIT 1", (r["plu"], r["price"])).fetchone()
-            if d and d["regular"] > 0: pct = round((1 - d["price"] / d["regular"]) * 100)
+            d = conn.execute("SELECT regular,price FROM deals WHERE plu=? AND price=? LIMIT 1",
+                             (r["plu"], r["price"])).fetchone()
+            if d and d["regular"] > 0:
+                pct = round((1 - d["price"] / d["regular"]) * 100)
             crit = 1 if pct >= MASS_CRITICAL_PCT else 0
             db.add_alert(f"🌊 Массовая скидка: {r['name']} — {r['price']:.0f}₽ в {r['cnt']} магазинах ({city})",
-                         "critical" if crit else "info", repeat_group=f"mass:{city}:{r['plu']}", critical=crit)
+                         "critical" if crit else "info",
+                         repeat_group=f"mass:{city}:{r['plu']}", critical=crit)
             n += 1
-    conn.close(); return n
+    conn.close()
+    return n
+
+
+if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry-run", dest="dry", action="store_true")
+    a = ap.parse_args()
+    print("=== NOTIFY v2.2 ===", flush=True)
+    print(f"лимит на юзера за прогон: {_cap()} (settings notify_cap)", flush=True)
+    c = db.get_conn()
+    for u in c.execute("SELECT user_id,role,active_until,seeker_pct,cats_on FROM users"):
+        sids = [r["store_id"] for r in c.execute("SELECT store_id FROM user_stores WHERE user_id=?", (u["user_id"],))]
+        ok = u["role"] == "user" and (u["active_until"] or 0) > db.now_ts()
+        print(f"  {u['user_id']} role={u['role']:9} порог={u['seeker_pct']} точек={len(sids)} "
+              f"cats={'пусто→канон 6' if not u['cats_on'] else str(len(u['cats_on'].split(',')))} "
+              f"→ {'✅ получит' if ok and sids else '❌'}", flush=True)
+    c.close()
+    n = build_notifications(dry=True)
+    print(f"DRY-RUN: было бы поставлено уведомлений: {n}", flush=True)
+    if not a.dry:
+        n2 = build_notifications()
+        print(f"ЗАПИСЬ: поставлено {n2}", flush=True)
