@@ -1,4 +1,4 @@
-# magnit_api.py v3.1 — клиент API Магнита: реестр webgate + каталог с учётом типа
+# magnit_api.py v3.2 — клиент API Магнита: реестр webgate + каталог + gallery/ratings
 from __future__ import annotations
 
 import gzip
@@ -18,14 +18,12 @@ CATALOG_TYPE = "1"
 MAX_LIMIT = 50
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
-
 MIN_PAUSE = 1.2
 MAX_PAUSE = 2.0
 ONLY_DISCOUNT = [{"id": "only_discount", "value": "true", "isEnabled": True}]
 SORTS = ("discount", "price", "popularity", "rating", "default")
 TYPES_V2 = ["MM", "GM", "DG", "MO", "ME", "MC", "DARKSTORE", "MM_MINI", "ZARYAD"]
 
-# числовой storetype для каталога и категорий
 STORE_TYPE_NUM = {"MM": "1", "GM": "2", "DG": "3", "MO": "5", "ME": "6",
                   "V1": "8", "MC": "9", "MM_MINI": "13", "ZARYAD": "16",
                   "DARKSTORE": "1"}
@@ -123,13 +121,13 @@ def _pause():
 
 
 # ─────────── РЕЕСТР ───────────
-
 def stores_in_box(lat_top, lon_left, lat_bottom, lon_right,
                   types=None, delivery=None, pagination=None, sorting=None):
     f = {"geo": {"typeName": "box",
                  "leftTopPoint": {"latitude": lat_top, "longitude": lon_left},
-                 "rightBottomPoint": {"latitude": lat_bottom, "longitude": lon_right}},
-         "storeTypeListV2": types or TYPES_V2}
+                 "rightBottomPoint": {"latitude": lat_bottom, "longitude": lon_right}}}
+    if types is not None:
+        f["storeTypeListV2"] = types
     if delivery:
         f["deliveryTypeList"] = delivery if isinstance(delivery, list) else [delivery]
     body = {"filters": f}
@@ -180,7 +178,7 @@ def stores_grid(lat_min, lat_max, lon_min, lon_max, step=0.10, types=None, verbo
             if verbose:
                 print(f"  {la:.2f},{lo:.2f} total={total} всего={len(found)}", flush=True)
             lo += step_lon
-            _pause()
+        _pause()
         la += step
     return found
 
@@ -227,6 +225,19 @@ def stores_by_geo(lat, lon):
 
 
 # ─────────── ТОВАРЫ ───────────
+def _gallery(it):
+    """Только type=IMAGE и https. Видео/обложки без type пропускаем."""
+    out = []
+    for g in it.get("gallery") or []:
+        if not isinstance(g, dict):
+            continue
+        if (g.get("type") or "").upper() != "IMAGE":
+            continue
+        u = g.get("url") or ""
+        if u.startswith("https://") and u not in out:
+            out.append(u)
+    return out
+
 
 def _norm_item(it, fallback_code=""):
     promo = it.get("promotion") or {}
@@ -235,6 +246,9 @@ def _norm_item(it, fallback_code=""):
     badges = [b.get("text") for b in (it.get("badges") or [])
               if isinstance(b, dict) and b.get("text")]
     w = it.get("weighted") or {}
+    rat = it.get("ratings") or {}
+    op = it.get("orderProperties") or {}
+    gal = _gallery(it)
     plu = str(it.get("productId") or it.get("id") or "")
     seo = it.get("seoCode") or ""
     return {
@@ -253,11 +267,19 @@ def _norm_item(it, fallback_code=""):
         "card_only": any("карте" in (b or "").lower() for b in badges),
         "url": f"{SITE}/product/{plu}-{seo}" if seo else f"{SITE}/product/{plu}",
         "service": it.get("service"),
+        "img_url": gal[0] if gal else "",
+        "gallery": gal[:8],
+        "rating": rat.get("rating"),
+        "rating_count": rat.get("scoresCount"),
+        "comments_count": rat.get("commentsCount"),
+        "adult": bool(it.get("isForAdults")),
+        "pickup_only": bool(it.get("pickupOnly")),
+        "min_order": op.get("minOrderQuantity"),
+        "order_step": op.get("orderStepQuantity"),
     }
 
 
 def offers(term, stores, limit=MAX_LIMIT):
-    """stores: список кодов (тип MM) или список dict {store_code, store_type}."""
     if not stores:
         return []
     lst = []
@@ -342,49 +364,3 @@ def categories(code, store_type="MM"):
     if st != 200 or not isinstance(js, dict):
         return []
     return js.get("items") or []
-
-
-if __name__ == "__main__":
-    import os
-    print("=== MAGNIT API v3.1 — ТИПЫ МАГАЗИНОВ ===", flush=True)
-    p = "/tmp/msk_magnit.json"
-    if not os.path.exists(p):
-        raise SystemExit("нет /tmp/msk_magnit.json")
-    data = json.load(open(p))
-    by_type = {}
-    for code, raw in data.items():
-        t = raw.get("storeTypeV2") or "?"
-        by_type.setdefault(t, []).append(code)
-    print("типов:", {k: len(v) for k, v in by_type.items()}, flush=True)
-
-    print("\n── каталог: свой тип vs MM ──", flush=True)
-    for t in ["MM", "DG", "MM_MINI", "ZARYAD", "MC", "DARKSTORE"]:
-        codes = by_type.get(t) or []
-        if not codes:
-            continue
-        c = codes[0]
-        a = catalog(c, store_type=t)["pagination"].get("totalCount")
-        _pause()
-        b = catalog(c, store_type="MM")["pagination"].get("totalCount")
-        mark = "✅" if (a or 0) > 0 else "❌"
-        print(f"  {mark} {t:<10} {c} | свой тип={a} | как MM={b}", flush=True)
-        _pause()
-
-    print("\n── категории по типам ──", flush=True)
-    for t in ["MM", "DG", "MM_MINI"]:
-        codes = by_type.get(t) or []
-        if codes:
-            cats = categories(codes[0], store_type=t)
-            names = [x.get("name") for x in cats[:5] if isinstance(x, dict)]
-            print(f"  {t}: {len(cats)} категорий → {names}", flush=True)
-            _pause()
-
-    print("\n── поиск по магазинам разных типов ──", flush=True)
-    mix = [{"store_code": by_type[t][0], "store_type": t}
-           for t in ["MM", "DG", "MM_MINI"] if by_type.get(t)]
-    items = offers("хлеб", mix, limit=10)
-    dist = {}
-    for x in items:
-        dist[x["store_code"]] = dist.get(x["store_code"], 0) + 1
-    print(f"  позиций={len(items)} по магазинам={dist}", flush=True)
-    print("\n" + "=" * 46, flush=True)
