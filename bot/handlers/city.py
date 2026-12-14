@@ -1,9 +1,8 @@
-# bot/handlers/city.py v1.0 — 4-й режим: скидки во всём городе, свои магазины не нужны
+# bot/handlers/city.py v1.1 — 4-й режим: скидки во всём городе, одно сообщение, пагинация
 from aiogram import Router, F
-from aiogram.types import CallbackQuery
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 from core import db
 from core import config as cfg
-from bot import keyboards as kb
 
 router = Router()
 _CITY = {}
@@ -13,22 +12,24 @@ NET_LABEL = {"pyaterochka": "🟣", "magnit": "🔴", "dixy": "🟡"}
 
 
 def _cats(u):
+    if not u:
+        return list(cfg.DEFAULT_CATS)
     if (u["cats_on"] or "") == "!":
         return []
     return db.cats_on(u)
 
 
 def _thr(u):
+    if not u:
+        return 40
     return max(40, int(u["seeker_pct"] or u["threshold_pct"] or cfg.SEEKER_DEFAULT))
 
 
 def _rows(uid, net):
     u = db.get_user(uid)
-    if not u:
-        return [], 0
     thr = _thr(u)
     cats = _cats(u)
-    city = u["city"] or "Москва"
+    city = (u["city"] if u else "") or "Москва"
     c = db.get_conn()
     rs = c.execute("""SELECT p.store_id, p.plu, p.regular, p.price, p.discount_pct,
                              p.stock, p.promo_type, pr.name, pr.category_name, pr.img_url,
@@ -57,37 +58,31 @@ def _rows(uid, net):
     return out, thr
 
 
-def _head(uid, rows, thr, net, page, pages):
-    u = db.get_user(uid)
-    city = (u["city"] if u else "") or "Москва"
-    stores = len({r["store_id"] for r in rows})
-    best = rows[0]["discount_pct"] if rows else 0
-    x5 = sum(1 for r in rows if r.get("network") == "pyaterochka")
-    mg = sum(1 for r in rows if r.get("network") == "magnit")
-    return (f"🌆 СКИДКИ В ГОРОДЕ · {city}\n"
-            f"Порог: <b>{thr}%</b> · найдено <b>{len(rows)}</b> в {stores} магазинах\n"
-            f"🟣 Пятёрочка: {x5} · 🔴 Магнит: {mg} · лучшая −{best:.0f}%\n"
-            f"Свои магазины выбирать не нужно — показываю весь город.\n"
-            f"Стр. {page + 1} из {pages}\n"
-            + "━" * 14 + "\n")
+def _markup(n, page, pages, net, start):
+    grid = []
+    nums = [InlineKeyboardButton(text=str(i), callback_data=f"user:cityn:{i}")
+            for i in range(start, start + n + 1)]
+    for i in range(0, len(nums), 5):
+        grid.append(nums[i:i + 5])
+    if pages > 1:
+        grid.append([
+            InlineKeyboardButton(text="⬅️", callback_data=f"user:cityn:p:{max(0, page - 1)}"),
+            InlineKeyboardButton(text=f"{page + 1}/{pages}", callback_data="user:city"),
+            InlineKeyboardButton(text="➡️", callback_data=f"user:cityn:p:{min(pages - 1, page + 1)}"),
+        ])
+    grid.append([InlineKeyboardButton(text=("✅ " if k == net else "") + lbl,
+                                      callback_data=f"user:citynet:{k}") for k, lbl in NETS])
+    grid.append([InlineKeyboardButton(text="🎚 Порог", callback_data="user:seeker"),
+                 InlineKeyboardButton(text="🔄 Обновить", callback_data="user:city"),
+                 InlineKeyboardButton(text="🔙 Назад", callback_data="main:back")])
+    return InlineKeyboardMarkup(inline_keyboard=grid)
 
 
-def _list_txt(rows, start):
-    return "\n".join(
-        f"{i}. {r['name']} — {r['price']:.0f} ₽ (−{r['discount_pct']:.0f}%)\n"
-        f"{NET_LABEL.get(r.get('network'), '⚪')} {r['address']}"
-        for i, r in enumerate(rows, start))
-
-
-def _kb_main(uid, net, page, pages, rows):
-    b = [(lbl, ("✅ " if k == net else "") + lbl and f"user:citynet:{k}") for k, lbl in NETS]
-    b = [(f"{'✅ ' if k == net else ''}{lbl}", f"user:citynet:{k}") for k, lbl in NETS]
-    nums = list(range(page * PAGE + 1, page * PAGE + len(rows) + 1))
-    mk = kb.nums_kb(nums, page=page, pages=pages, prefix="user:cityn")
-    extra = kb._kb(b + [("🎚 Изменить порог", "user:seeker"),
-                        ("🔄 Обновить", "user:city"),
-                        ("🔙 Назад", "main:back")], 3)
-    return mk, extra
+def _empty_markup():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🎚 Порог и каталоги", callback_data="user:seeker")],
+        [InlineKeyboardButton(text="🔄 Обновить", callback_data="user:city"),
+         InlineKeyboardButton(text="🔙 Назад", callback_data="main:back")]])
 
 
 async def _show(cb, page=0, net=None):
@@ -98,28 +93,35 @@ async def _show(cb, page=0, net=None):
     rows, thr = _rows(uid, st["net"])
     st["rows"] = rows
     _CITY[uid] = st
+    u = db.get_user(uid)
+    city = (u["city"] if u else "") or "Москва"
     if not rows:
         await cb.message.edit_text(
-            f"🌆 СКИДКИ В ГОРОДЕ\nПорог {thr}% — подходящих позиций сейчас нет.\n"
+            f"🌆 <b>СКИДКИ В ГОРОДЕ · {city}</b>\n\n"
+            f"Порог <b>{thr}%</b> — подходящих позиций сейчас нет.\n"
             f"Снизь порог до 40% или включи больше каталогов.",
-            reply_markup=kb._kb([("🎚 Порог и каталоги", "user:seeker"),
-                                 ("🔄 Обновить", "user:city"),
-                                 ("🔙 Назад", "main:back")]))
+            reply_markup=_empty_markup())
         await cb.answer()
         return
     pages = max(1, (len(rows) + PAGE - 1) // PAGE)
     page = max(0, min(page, pages - 1))
     st["page"] = page
-    part = rows[page * PAGE:(page + 1) * PAGE]
-    txt = _head(uid, rows, thr, st["net"], page, pages) + _list_txt(part, page * PAGE + 1)
-    await cb.message.edit_text(txt, reply_markup=kb.nums_kb(
-        list(range(page * PAGE + 1, page * PAGE + len(part) + 1)),
-        page=page, pages=pages, prefix="user:cityn"))
-    netbar = kb._kb([(f"{'✅ ' if k == st['net'] else ''}{lbl}", f"user:citynet:{k}")
-                     for k, lbl in NETS] +
-                    [("🎚 Порог", "user:seeker"), ("🔄 Обновить", "user:city"),
-                     ("🔙 Назад", "main:back")], 3)
-    await cb.message.answer("Фильтр сети и порог:", reply_markup=netbar)
+    start = page * PAGE
+    part = rows[start:start + PAGE]
+    stores = len({r["store_id"] for r in rows})
+    x5 = sum(1 for r in rows if r.get("network") == "pyaterochka")
+    mg = sum(1 for r in rows if r.get("network") == "magnit")
+    head = (f"🌆 <b>СКИДКИ В ГОРОДЕ · {city}</b>\n"
+            f"Порог <b>{thr}%</b> · найдено <b>{len(rows)}</b> в {stores} магазинах\n"
+            f"🟣 {x5} · 🔴 {mg} · лучшая −{rows[0]['discount_pct']:.0f}%\n"
+            f"<i>Свои магазины не нужны — показываю весь город.</i>\n"
+            + "━" * 14 + "\n")
+    body = "\n".join(
+        f"{i}. <b>{r['name']}</b> — {r['price']:.0f} ₽ (−{r['discount_pct']:.0f}%)\n"
+        f"{NET_LABEL.get(r.get('network'), '⚪')} {r['address']}"
+        for i, r in enumerate(part, start + 1))
+    await cb.message.edit_text(head + body,
+                               reply_markup=_markup(len(part), page, pages, st["net"], start + 1))
     await cb.answer()
 
 
@@ -140,11 +142,9 @@ async def city_net(cb: CallbackQuery):
 @router.callback_query(F.data.startswith("user:cityp:"))
 async def city_page(cb: CallbackQuery):
     try:
-        page = int(cb.data.split(":")[2])
-    except ValueError:
+        await _show(cb, page=int(cb.data.split(":")[2]))
+    except Exception:
         await cb.answer()
-        return
-    await _show(cb, page=page)
 
 
 @router.callback_query(F.data.startswith("user:cityn:"))
