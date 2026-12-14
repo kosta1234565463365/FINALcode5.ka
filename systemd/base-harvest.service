@@ -1,0 +1,18 @@
+[Unit]
+Description=Base harvest - sutechnye nablyudeniya bez akcii (stable_7d)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/5ka_bot
+ExecStart=/opt/5ka_bot/venv/bin/python /opt/5ka_bot/collector/base_harvest.py --loop --hour 4 --pages 80
+Restart=always
+RestartSec=30
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=220M
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
