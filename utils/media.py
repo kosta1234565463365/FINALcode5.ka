@@ -1,5 +1,5 @@
-# utils/media.py v1.1 CANON — белый список X5 + Магнит, альбомы ≤10, номера, водяные знаки
-import io, logging
+# utils/media.py v1.1 CANON — белый список X5+Магнит, webp→JPEG, альбомы ≤10, номера, водяные знаки
+import io, logging, re
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -11,9 +11,11 @@ from core.config import ALBUM_MAX, RADAR_PAGE_MAX
 
 logger = logging.getLogger(__name__)
 
-ALLOWED_SUFFIX = ("5ka.ru", "x5.ru", "x5.net", "magnit.ru", "magnit.com", "tander.ru")
+ALLOWED_SUFFIX = ("5ka.ru", "x5.ru", "x5.net",
+                  "magnit.ru", "magnit.com", "tander.ru", "yandexcloud.net")
 MAX_BYTES = 5 * 1024 * 1024
 WATERMARK = "@ckidkibot"
+JPEG_OK = re.compile(r"\.(jpe?g|png)(\?|$)", re.I)
 
 
 def allowed(url: str) -> bool:
@@ -25,12 +27,17 @@ def allowed(url: str) -> bool:
         return False
 
 
+def telegram_safe(url: str) -> bool:
+    """Telegram берёт по URL только jpeg/png. webp и s3-ссылки надо конвертировать."""
+    return bool(url) and bool(JPEG_OK.search(url))
+
+
 async def fetch_image(url: str) -> bytes | None:
     if not url or not allowed(url):
         return None
     try:
         async with aiohttp.ClientSession() as s:
-            async with s.get(url, timeout=aiohttp.ClientTimeout(total=10)) as r:
+            async with s.get(url, timeout=aiohttp.ClientTimeout(total=12)) as r:
                 if r.status != 200:
                     return None
                 if not (r.headers.get("Content-Type") or "").startswith("image"):
@@ -61,10 +68,43 @@ def _placeholder(num: int) -> Image.Image:
     return img
 
 
-def number_image(raw: bytes | None, num: int, watermark: str = WATERMARK) -> io.BytesIO:
+def _open(raw: bytes):
+    """PIL открывает и webp, и jpeg. Если не смог — None."""
     try:
-        img = Image.open(io.BytesIO(raw)).convert("RGB") if raw else _placeholder(num)
-    except Exception:
+        return Image.open(io.BytesIO(raw)).convert("RGB")
+    except Exception as e:
+        logger.warning(f"[Media] open: {str(e)[:80]}")
+        return None
+
+
+def to_jpeg(raw: bytes, watermark: str = WATERMARK, max_side: int = 1024) -> io.BytesIO | None:
+    """Конвертация без номера — для одиночной карточки товара."""
+    img = _open(raw) if raw else None
+    if img is None:
+        return None
+    img.thumbnail((max_side, max_side))
+    if watermark:
+        d = ImageDraw.Draw(img)
+        d.text((max(4, img.width - 130), max(4, img.height - 22)),
+               watermark, fill=(255, 255, 255), font=_font(14))
+    out = io.BytesIO(); img.save(out, "JPEG", quality=88); out.seek(0)
+    return out
+
+
+async def photo_file(url: str, watermark: str = WATERMARK) -> BufferedInputFile | None:
+    """Скачать и отдать JPEG-файл для send_photo. None → отправляем текстом."""
+    raw = await fetch_image(url)
+    if not raw:
+        return None
+    buf = to_jpeg(raw, watermark)
+    if buf is None:
+        return None
+    return BufferedInputFile(buf.getvalue(), filename="deal.jpg")
+
+
+def number_image(raw: bytes | None, num: int, watermark: str = WATERMARK) -> io.BytesIO:
+    img = _open(raw) if raw else None
+    if img is None:
         img = _placeholder(num)
     img.thumbnail((512, 512))
     d = ImageDraw.Draw(img)
@@ -92,9 +132,8 @@ def pages(n: int, size: int = RADAR_PAGE_MAX) -> int:
 def collage_3x3(raws: list) -> io.BytesIO:
     grid = Image.new("RGB", (1536, 1536), (255, 255, 255))
     for i, raw in enumerate(raws[:9]):
-        try:
-            im = Image.open(io.BytesIO(raw)).convert("RGB") if raw else _placeholder(i + 1)
-        except Exception:
+        im = _open(raw) if raw else None
+        if im is None:
             im = _placeholder(i + 1)
         im.thumbnail((512, 512))
         grid.paste(im, ((i % 3) * 512, (i // 3) * 512))
