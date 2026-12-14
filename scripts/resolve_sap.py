@@ -1,4 +1,4 @@
-# scripts/resolve_sap.py v2.1 — резолв OSM→SAP: активное дозревание сессии + диагностика
+# scripts/resolve_sap.py v2.2 — резолв OSM→SAP: без перезапусков, флаг SP-блока, пачки, cooldown
 import argparse
 import json
 import os
@@ -56,17 +56,24 @@ def _watch():
             os._exit(1)
 
 
-def leftovers():
+def blocked_until() -> int:
     try:
-        r = subprocess.run(["pgrep", "-fa", "camoufox|firefox"],
-                           capture_output=True, text=True, timeout=8)
-        rows = [x for x in (r.stdout or "").splitlines() if x.strip()]
-        log(f"браузеров в памяти до старта: {len(rows)}")
-        for x in rows[:4]:
-            log("   " + x[:110])
-        return len(rows)
+        return int(db.sget("sp_block_until", "0") or 0)
     except Exception:
         return 0
+
+
+def set_block(sec: int, why: str):
+    until = db.now_ts() + max(0, int(sec))
+    db.sset("sp_block_until", str(until))
+    db.sset("sp_block_why", why)
+    log(f"🧊 SP-блок выставлен на {sec//60} мин: {why}")
+    log(f"   следующий запуск не раньше {time.strftime('%H:%M', time.localtime(until))}")
+
+
+def clear_block():
+    db.sset("sp_block_until", "0")
+    db.sset("sp_block_why", "")
 
 
 def norm(s):
@@ -95,57 +102,43 @@ def _probe(p):
         return {"s": -1, "t": str(e)[:90]}
 
 
-def _mature(p):
-    r = _probe(p)
-    log(f"  проба до навигации: status={r.get('s')}")
-    if r.get("s") == 200:
-        return True
-    for url in (CAT, HOME):
-        touch()
-        try:
-            p.goto(url, wait_until="domcontentloaded", timeout=45000)
-        except Exception as e:
-            log(f"  goto {url[:38]}: {str(e)[:70]}")
-        time.sleep(15)
-        touch()
-        r = _probe(p)
-        log(f"  после goto: status={r.get('s')}")
-        if r.get("s") == 200:
+def _challenged(p) -> bool:
+    try:
+        u = p.url or ""
+        if "back_location" in u or "hcheck" in u:
             return True
-    return False
+        return "captcha" in (p.content() or "").lower()
+    except Exception:
+        return False
 
 
-def session(bm, tries=3):
-    for t in range(tries):
-        touch()
+def session(bm, cooldown):
+    """ОДНА попытка. Никаких перезапусков — они эскалируют блок IP."""
+    touch()
+    try:
+        p = bm.page
+    except Exception as e:
+        log(f"браузер не поднялся: {str(e)[:90]}")
+        set_block(cooldown, "браузер не стартовал")
+        return None
+    time.sleep(25)
+    touch()
+    r = _probe(p)
+    log(f"проба: status={r.get('s')}")
+    if r.get("s") == 200:
+        clear_block()
+        log("✅ сессия готова")
+        return p
+    if _challenged(p) or r.get("s") == 403:
         try:
-            p = bm.page
-        except Exception as e:
-            log(f"браузер не поднялся: {str(e)[:90]}")
-            time.sleep(10)
-            continue
-        time.sleep(20)
-        touch()
-        if _mature(p):
-            log(f"✅ сессия готова (попытка {t+1}/{tries})")
-            return p
-        try:
-            u = p.url or ""
-            html = (p.content() or "").lower()
-            log(f"  url={u[:70]}")
-            log(f"  captcha_html={'captcha' in html} back_location={'back_location' in u}")
-            ck = {c.get('name') for c in p.context.cookies()}
-            log(f"  cookies: {sorted(x for x in ck if x in ('spid','spjs','spsc','_SPUID'))}")
-        except Exception as e:
-            log(f"  диагностика недоступна: {str(e)[:70]}")
-        if t < tries - 1:
-            log("♻️ перезапуск браузера")
-            try:
-                bm.stop()
-            except Exception:
-                pass
-            time.sleep(12)
-    log("❌ сессия не дозрела — резолв невозможен")
+            log(f"  url={(p.url or '')[:80]}")
+        except Exception:
+            pass
+        log("🔴 ЧЕЛЛЕНДЖ ServicePipe — останавливаюсь БЕЗ перезапусков")
+        set_block(cooldown, "челлендж ServicePipe")
+        return None
+    log(f"❌ сессия не готова (status={r.get('s')}) — пауза, без перезапуска")
+    set_block(cooldown // 2, f"status={r.get('s')}")
     return None
 
 
@@ -164,33 +157,56 @@ def pick(scope, limit):
     return rows, total
 
 
+def status(scope):
+    u = blocked_until()
+    left = max(0, u - db.now_ts())
+    log(f"SP-блок: {'АКТИВЕН ещё ' + str(left//60) + ' мин' if left else 'нет'}"
+        f"{' | причина: ' + db.sget('sp_block_why','') if left else ''}")
+    c = db.get_conn()
+    osm = c.execute("SELECT COUNT(*) c FROM stores WHERE store_id LIKE 'OSM%'").fetchone()["c"]
+    real = c.execute("""SELECT COUNT(*) c FROM stores WHERE network='pyaterochka'
+                        AND store_id NOT LIKE 'OSM%' AND store_id NOT LIKE 'L%'""").fetchone()["c"]
+    c.close()
+    rows, _ = pick(scope, 0)
+    log(f"заглушек OSM: {osm} | реальных кодов Πятёрочки: {real}")
+    log(f"в области {scope}: {len(rows)} | пачка по умолчанию 80 ≈ {80*2//60} мин")
+    if len(rows):
+        log(f"пачек до конца: ~{(len(rows)+79)//80} (между пачками пауза ≥30 мин)")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--scope", choices=list(SCOPES), default="moscow")
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--batch", type=int, default=80, help="максимум точек за один запуск")
+    ap.add_argument("--cooldown", type=int, default=3600, help="сек блокировки при челлендже")
+    ap.add_argument("--rest", type=int, default=1800, help="сек паузы после успешной пачки")
     ap.add_argument("--dry-run", dest="dry", action="store_true")
     ap.add_argument("--probe-only", dest="probe_only", action="store_true")
-    ap.add_argument("--kill-leftover", dest="kill", action="store_true")
+    ap.add_argument("--status", action="store_true")
+    ap.add_argument("--force", action="store_true", help="игнорировать SP-блок (опасно)")
     a = ap.parse_args()
 
+    if a.status:
+        log("=== РЕЗОЛВ v2.2 · СТАТУС ===")
+        status(a.scope)
+        return
+
     threading.Thread(target=_watch, daemon=True).start()
+    u = blocked_until()
+    left = max(0, u - db.now_ts())
+    if left and not a.force:
+        log(f"🧊 SP-блок активен ещё {left//60} мин ({db.sget('sp_block_why','')})")
+        log("   запуск отменён — долбить заблокированный IP нельзя. Жди или --force")
+        return
+
     H = json.loads(db.sget("geo_headers", "{}") or "{}")
-    log(f"=== РЕЗОЛВ v2.1 | scope={a.scope} | {'DRY-RUN' if a.dry else 'ЗАПИСЬ'} ===")
-    log(f"geo_headers: {'есть' if H else '❌ пусто'} | spuid: {'есть' if db.sget('spuid','') else '❌ нет'}")
-    n = leftovers()
-    if n and a.kill:
-        subprocess.run(["pkill", "-f", "camoufox"], capture_output=True)
-        subprocess.run(["pkill", "-f", "firefox"], capture_output=True)
-        log("🧹 leftovers убиты, пауза 5с")
-        time.sleep(5)
-    elif n:
-        log("⚠️ есть чужие браузеры — если сессия не дозреет, запусти с --kill-leftover")
     if not H:
         log("❌ нет geo_headers — сначала scripts/probe_osm.py")
         return
-
-    rows, total = pick(a.scope, a.limit)
-    log(f"заглушек всего {total} | в области {a.scope} к обработке: {len(rows)}")
+    rows, total = pick(a.scope, a.limit or a.batch)
+    log(f"=== РЕЗОЛВ v2.2 | scope={a.scope} | {'DRY-RUN' if a.dry else 'ЗАПИСЬ'} ===")
+    log(f"заглушек всего {total} | в этой пачке: {len(rows)}")
     if not rows and not a.probe_only:
         log("нечего резолвить")
         return
@@ -198,7 +214,7 @@ def main():
     bm = BrowserManager()
     seen, done, fail, cities, skipped = set(), 0, 0, {}, 0
     try:
-        p = session(bm)
+        p = session(bm, a.cooldown)
         if p is None:
             return
         if a.probe_only:
@@ -226,11 +242,19 @@ def main():
         t0 = time.time()
         for i, r in enumerate(rows, 1):
             touch()
+            if _challenged(p):
+                log("🔴 челлендж появился в середине пачки — стоп")
+                set_block(a.cooldown, "челлендж во время прогона")
+                break
             try:
                 resp = p.evaluate(JS, {"u": f"{BASE}?lon={r['lon']}&lat={r['lat']}", "h": H})
             except Exception:
                 resp = None
             touch()
+            if (resp or {}).get("s") == 403:
+                log("🔴 403 от ServicePipe — стоп")
+                set_block(a.cooldown, "403 во время прогона")
+                break
             d = None
             if resp and resp.get("s") == 200:
                 try:
@@ -242,11 +266,11 @@ def main():
             if not sap:
                 fail += 1
                 if fail % 10 == 0:
-                    log(f"⚠️ пусто подряд {fail} | status={(resp or {}).get('s')} | "
-                        f"{str((resp or {}).get('t'))[:110]}")
-                if fail >= 40:
-                    log("❌ 40 пустых подряд — стоп")
-                    return
+                    log(f"⚠️ пусто подряд {fail} | status={(resp or {}).get('s')}")
+                if fail >= 25:
+                    log("❌ 25 пустых подряд — стоп, пауза")
+                    set_block(a.rest, "25 пустых подряд")
+                    break
                 time.sleep(random.uniform(1.5, 2.5))
                 continue
 
@@ -269,23 +293,17 @@ def main():
             seen.add(sap)
             done += 1
             fail = 0
-            if i <= 10 or i % 25 == 0:
-                log(f"  {r['store_id']} → {sap} | {city} | {addr[:48]}{' (уже был)' if known else ''}")
-            if i % 50 == 0:
-                el = time.time() - t0
-                log(f"✅ {i}/{len(rows)} | кодов {len(seen)} | привязано {done} | "
-                    f"дублей {skipped} | ETA {el/i*(len(rows)-i)/60:.0f} мин")
+            if i <= 5 or i % 20 == 0:
+                log(f"  {r['store_id']} → {sap} | {city} | {addr[:44]}{' (уже был)' if known else ''}")
             time.sleep(random.uniform(1.5, 2.5))
 
         log("=" * 56)
-        log(f"ИТОГ: обработано {done} | уникальных SAP {len(seen)} | уже в базе {skipped} | пусто {fail}")
+        log(f"ИТОГ пачки: обработано {done} | уникальных SAP {len(seen)} | "
+            f"уже в базе {skipped} | пусто {fail} | {(time.time()-t0)/60:.1f} мин")
         log(f"города: {cities}")
-        c = db.get_conn()
-        left = c.execute("SELECT COUNT(*) c FROM stores WHERE store_id LIKE 'OSM%'").fetchone()["c"]
-        real = c.execute("""SELECT COUNT(*) c FROM stores WHERE network='pyaterochka'
-                            AND store_id NOT LIKE 'OSM%' AND store_id NOT LIKE 'L%'""").fetchone()["c"]
-        c.close()
-        log(f"осталось заглушек {left} | реальных кодов Πятёрочки {real}")
+        status(a.scope)
+        if done and not blocked_until():
+            set_block(a.rest, "плановая пауза после пачки")
         log("режим: DRY-RUN (ничего не записано)" if a.dry else "режим: ЗАПИСЬ")
     finally:
         bm.stop()
