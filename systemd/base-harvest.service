@@ -5,7 +5,7 @@ After=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=/opt/5ka_bot
-ExecStart=/opt/5ka_bot/venv/bin/python /opt/5ka_bot/collector/base_harvest.py --loop --hour 4 --pages 80
+ExecStart=/opt/5ka_bot/venv/bin/python /opt/5ka_bot/collector/base_harvest.py --loop --hour 4 --pages 120 --max-items 6000
 Restart=always
 RestartSec=30
 Nice=10
