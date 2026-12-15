@@ -1,4 +1,4 @@
-# collector/browser.py v6.0 — откат к рабочему v1.0 + сохранение _SPUID в БД
+# collector/browser.py v6.1 — окно сна снято владельцем; остальное без изменений
 import gc
 import time
 import logging
@@ -10,7 +10,6 @@ from core.config import BROWSER_RESTART_AFTER_REQUESTS, SLEEP_START, SLEEP_END
 logger = logging.getLogger(__name__)
 MSK = timezone(timedelta(hours=3))
 SITE_URL = "https://5ka.ru/"
-
 
 class BrowserManager:
     def __init__(self):
@@ -37,8 +36,9 @@ class BrowserManager:
             self.restart()
 
     def is_sleep_time(self) -> bool:
-        current = datetime.now(MSK).strftime("%H:%M")
-        return current >= SLEEP_START or current < SLEEP_END
+        """Окно сна снято владельцем: работаем круглосуточно.
+        Константы SLEEP_START/SLEEP_END оставлены в config для совместимости."""
+        return False
 
     def start(self) -> None:
         if self._is_alive and self._page is not None:
