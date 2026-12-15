@@ -1,4 +1,4 @@
-# bot/handlers/city.py v1.1 — 4-й режим: скидки во всём городе, одно сообщение, пагинация
+# bot/handlers/city.py v1.2 — 4-й режим: фильтр сети в SQL, alarm допущен, квота на сеть
 from aiogram import Router, F
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 from core import db
@@ -25,35 +25,42 @@ def _thr(u):
     return max(40, int(u["seeker_pct"] or u["threshold_pct"] or cfg.SEEKER_DEFAULT))
 
 
+def _query(city, thr, net, limit):
+    sql = """SELECT p.store_id, p.plu, p.regular, p.price, p.discount_pct,
+                    p.stock, p.promo_type, pr.name, pr.category_name, pr.img_url,
+                    s.address, s.network
+             FROM prices p
+             JOIN products pr ON pr.plu=p.plu
+             JOIN stores s ON s.store_id=p.store_id
+             WHERE s.city=? AND s.status IN ('active','expected','alarm')
+               AND p.stock>0 AND p.regular>p.price AND p.discount_pct>=?
+               AND COALESCE(p.stock_suspect,0)=0
+               AND p.ts=(SELECT MAX(ts) FROM prices x
+                         WHERE x.store_id=p.store_id AND x.plu=p.plu)"""
+    args = [city, thr]
+    if net != "all":
+        sql += " AND COALESCE(NULLIF(s.network,''),'pyaterochka')=?"
+        args.append(net)
+    sql += " ORDER BY p.discount_pct DESC, p.price ASC LIMIT ?"
+    args.append(limit)
+    c = db.get_conn()
+    rows = [dict(r) for r in c.execute(sql, args)]
+    c.close()
+    return rows
+
+
 def _rows(uid, net):
     u = db.get_user(uid)
     thr = _thr(u)
     cats = _cats(u)
     city = (u["city"] if u else "") or "Москва"
-    c = db.get_conn()
-    rs = c.execute("""SELECT p.store_id, p.plu, p.regular, p.price, p.discount_pct,
-                             p.stock, p.promo_type, pr.name, pr.category_name, pr.img_url,
-                             s.address, s.network
-                      FROM prices p
-                      JOIN products pr ON pr.plu=p.plu
-                      JOIN stores s ON s.store_id=p.store_id
-                      WHERE s.city=? AND s.status IN ('active','expected')
-                        AND p.stock>0 AND p.regular>p.price AND p.discount_pct>=?
-                        AND COALESCE(p.stock_suspect,0)=0
-                        AND p.ts=(SELECT MAX(ts) FROM prices x
-                                  WHERE x.store_id=p.store_id AND x.plu=p.plu)
-                      ORDER BY p.discount_pct DESC, p.price ASC LIMIT 600""",
-                   (city, thr)).fetchall()
-    c.close()
+    raw = _query(city, thr, net, 1200)
     out = []
-    for r in rs:
-        d = dict(r)
-        if net != "all" and (d.get("network") or "pyaterochka") != net:
-            continue
+    for d in raw:
         if cats and d.get("category_name") and d["category_name"] not in cats:
             continue
         out.append(d)
-        if len(out) >= 200:
+        if len(out) >= 300:
             break
     return out, thr
 
