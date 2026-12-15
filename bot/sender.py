@@ -1,12 +1,13 @@
-# bot/sender.py v3.1 CANON — очередь → outbox; карточки с кнопками; >3 скидок → альбом с номерами
+# bot/sender.py v4.0 — одно уведомление на магазин + кнопка «Посмотреть скидки»
 import asyncio, logging
 from datetime import datetime
 from aiogram import Bot
 from core import db, outbox
-from core.config import MSK, MICRO_PAUSE, ALBUM_MAX
+from core.config import MSK, MICRO_PAUSE
 from bot import keyboards as kb, cards
 
 logger = logging.getLogger(__name__)
+
 
 def _card_text(n):
     kind = n["kind"] or "real"
@@ -23,53 +24,66 @@ def _card_text(n):
         return cards.price_lower(n["name"], n["reg"], n["price"], n["addr"], n["store_id"])
     return cards.deal_real(n["name"], n["price"], n["reg"], n["pct"], n["stock"], n["addr"], n["plu"])
 
+
 async def _digest(bot: Bot):
     conn = db.get_conn()
     uids = [r["user_id"] for r in conn.execute("SELECT DISTINCT user_id FROM notifications WHERE sent=0")]
     conn.close()
     for uid in uids:
         rows = [n for n in db.pending_notifications(500) if n["user_id"] == uid]
-        if not rows: continue
-        lines = ["🌙 НОЧНОЙ ДАЙДЖЕСТ (21:30–06:00)\n"]
+        if not rows:
+            continue
+        lines = ["🌙 ДАЙДЖЕСТ\n"]
         for i, n in enumerate(rows, 1):
             lines.append(f"{i}. {n['name']} — {n['price']:.0f}₽ (-{n['pct']}%) | {n['addr']}")
         await outbox.send(bot, uid, "\n".join(lines), silent=True, kind="digest")
         db.mark_sent([n["id"] for n in rows])
 
-async def _send_one(bot, n):
-    reply = db.get_msg(n["user_id"], n["store_id"], n["plu"]) if n["kind"] in ("restock", "morning8", "lower") else None
-    mk = kb.card_kb(n["plu"], hidden=(n["kind"] == "hidden"), staff=False)
-    mid = await outbox.send(bot, n["user_id"], _card_text(n), photo=n["img_url"] or None,
-                            reply_to=reply, silent=bool(n["silent"]),
-                            kind=n["kind"], store_id=n["store_id"], plu=n["plu"])
-    if mid:
-        db.mark_sent([n["id"]])
-    return mid
 
-async def _send_album(bot, uid, rows):
-    from utils import media
-    items = [{"img": r["img_url"]} for r in rows[:ALBUM_MAX]]
-    album = await media.build_album(items)
-    if album:
-        from aiogram.types import InputMediaPhoto
-        group = [m if isinstance(m, InputMediaPhoto) else InputMediaPhoto(media=m) for m in album]
-        await bot.send_media_group(uid, group)
-    groups = {}
-    for i, r in enumerate(rows, 1):
-        groups.setdefault(r["addr"], []).append((i, r["name"], r["price"], r["pct"]))
-    txt = cards.album_list(list(groups.items()))
-    btns = [(str(i), f"user:nc:{r['id']}") for i, r in enumerate(rows, 1)]
-    await bot.send_message(uid, txt, reply_markup=kb._kb(btns, 5))
-    db.mark_sent([r["id"] for r in rows])
+def _notice_text(sid, rows):
+    """Короткое уведомление: адрес, счётчик, топ-3 превью."""
+    addr = rows[0]["addr"] or sid
+    net = ""
+    s = db.get_store(sid)
+    if s:
+        net = {"pyaterochka": "🟣 ", "magnit": "🔴 ", "dixy": "🟡 "}.get(s["network"] or "", "")
+    best = max((r["pct"] or 0) for r in rows)
+    top = sorted(rows, key=lambda r: -(r["pct"] or 0))[:3]
+    lines = [f"{net}<b>{addr}</b>",
+             f"Обнаружено скидок: <b>{len(rows)}</b> · лучшая <b>−{best:.0f}%</b>", ""]
+    for r in top:
+        lines.append(f"• {r['name']} — <b>{r['price']:.0f} ₽</b> (−{r['pct']:.0f}%)")
+    if len(rows) > 3:
+        lines.append(f"<i>…и ещё {len(rows) - 3} в разделе</i>")
+    return "\n".join(lines)
+
+
+async def _send_notice(bot, uid, sid, rows):
+    """Одно сообщение на магазин. Кнопка ведёт в раздел со всеми скидками точки.
+    Прямая отправка — как в канонном _send_album; gate проверен вызывающим."""
+    mk = kb._kb([("🛒 Посмотреть скидки", f"user:sd:{sid}")], 1)
+    try:
+        m = await bot.send_message(uid, _notice_text(sid, rows),
+                                   parse_mode="HTML", reply_markup=mk)
+        db.mark_sent([r["id"] for r in rows])
+        return m.message_id
+    except Exception as e:
+        es = str(e)
+        if "Forbidden" in es or "blocked" in es:
+            db.set_user_field(uid, "blocked", 1)
+        logger.error(f"[Sender] {uid}/{sid}: {es[:110]}")
+        return None
+
 
 async def sender_loop(bot: Bot):
-    logger.info("[Sender] цикл рассылки запущен (outbox, карточки+альбомы)")
+    logger.info("[Sender] цикл рассылки запущен (одно сообщение на магазин)")
     digested_date = ""
     while True:
         try:
             now = datetime.now(MSK)
             if now.hour == 6 and digested_date != now.strftime("%Y-%m-%d"):
-                await _digest(bot); digested_date = now.strftime("%Y-%m-%d")
+                await _digest(bot)
+                digested_date = now.strftime("%Y-%m-%d")
             rows = db.pending_notifications(200)
             by_user = {}
             for n in rows:
@@ -77,15 +91,24 @@ async def sender_loop(bot: Bot):
             for uid, ur in by_user.items():
                 g = outbox.gate(uid, ur[0]["store_id"], ur[0]["kind"])
                 if g == "deny":
-                    db.mark_sent([n["id"] for n in ur]); continue
+                    db.mark_sent([n["id"] for n in ur])
+                    continue
                 if g == "defer":
                     continue
-                if len(ur) > 3:
-                    await _send_album(bot, uid, ur)
-                else:
-                    for n in ur:
-                        await _send_one(bot, n)
+                by_store = {}
+                for n in ur:
+                    by_store.setdefault(n["store_id"], []).append(n)
+                for sid, srows in by_store.items():
+                    sg = outbox.gate(uid, sid, "digest")
+                    if sg == "deny":
+                        db.mark_sent([r["id"] for r in srows])
+                        continue
+                    if sg != "allow":
+                        continue
+                    await _send_notice(bot, uid, sid, srows)
+                    await asyncio.sleep(MICRO_PAUSE)
                 await asyncio.sleep(MICRO_PAUSE)
             await asyncio.sleep(5)
         except Exception as e:
-            logger.error(f"[Sender] {e}"); await asyncio.sleep(5)
+            logger.error(f"[Sender] {e}")
+            await asyncio.sleep(5)
