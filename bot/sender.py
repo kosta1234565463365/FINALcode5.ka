@@ -51,7 +51,9 @@ async def _send_album(bot, uid, rows):
     items = [{"img": r["img_url"]} for r in rows[:ALBUM_MAX]]
     album = await media.build_album(items)
     if album:
-        await bot.send_media_group(uid, album)
+        from aiogram.types import InputMediaPhoto
+        group = [m if isinstance(m, InputMediaPhoto) else InputMediaPhoto(media=m) for m in album]
+        await bot.send_media_group(uid, group)
     groups = {}
     for i, r in enumerate(rows, 1):
         groups.setdefault(r["addr"], []).append((i, r["name"], r["price"], r["pct"]))

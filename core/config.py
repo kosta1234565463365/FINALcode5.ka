@@ -25,8 +25,8 @@ WAVE_BASE_TIMES = [
 ]
 
 # Окно сна парсера
-SLEEP_START = "21:30"
-SLEEP_END = "06:00"
+SLEEP_START = "00:00"
+SLEEP_END = "00:00"
 BACKUP_TIME = "03:30"
 
 # === ПРАВИЛА ПАРСЕРА (Camoufox) ===
@@ -51,8 +51,8 @@ RESTOCK_TRIGGER_GROWTH = 3
 # === ПРАВИЛА 🔄 ПРОВЕРКИ АКТУАЛЬНОСТИ ===
 FRESH_TTL_MINUTES = 40
 REFRESH_COOLDOWN_SEC = 20
-REFRESH_WINDOW_START = "08:00"
-REFRESH_WINDOW_END = "21:40"
+REFRESH_WINDOW_START = "00:00"
+REFRESH_WINDOW_END = "23:59"
 
 # === ТЕСТИРОВАНИЕ И СТАТУСЫ ===
 TSD_ERROR_THRESHOLD_PCT = 20.0
@@ -82,7 +82,7 @@ POINT_CHECK_TIME = "08:00"
 STRICT_WAVES = {"07:00", "08:00"}
 WAVE_JITTER_MIN = 30
 WAVE_MIN_GAP_MIN = 60
-SLEEP_UNTIL = "06:00"
+SLEEP_UNTIL = "00:00"
 CLEANUP_TIME = "03:00"; CLEANUP_DAYS = 21
 BACKUP_TIME = "03:30"
 PAGE_LIMIT = 100
@@ -94,6 +94,27 @@ SEEKER_DEFAULT = 50
 RADAR_DEFAULT = 5
 DEFAULT_CATS = ["Снеки и чипсы", "Хлеб и выпечка", "Вода и напитки",
                 "Сладости", "Замороженные продукты", "Готовая еда"]
+ALL_CATS = [
+    "Снеки и чипсы",
+    "Хлеб и выпечка",
+    "Вода и напитки",
+    "Сладости",
+    "Готовая еда",
+    "Замороженные продукты",
+    "Молочные продукты, яйца",
+    "Овощи, фрукты, орехи",
+    "Бакалея",
+    "Мясо, птица, колбасы",
+    "Рыба и морепродукты",
+    "Здоровый выбор",
+    "Детские товары",
+    "Бытовая химия, уборка",
+    "Красота, гигиена, аптека",
+    "Для животных",
+    "Кухня, дом, дача",
+    "Сезонные и прочие",
+]
+
 STABLE_DAYS = 7; STABLE_TOL = 0.03; STABLE_MIN_OBS = 3
 P80_DAYS = 21
 HIDDEN_DROP_PCT = 10
@@ -107,14 +128,14 @@ CODE_DIGITS = 7; CODE_TTL_H = 24
 CODE_ATTEMPTS = 5; CODE_BAN_H = 24
 CODE_GEN_PER_DAY = 10; ADMIN_DELETES_PER_DAY = 5
 TICKETS_PER_DAY = 5; ERRORS_PER_DAY = 10; TEXT_MAX = 1000
-REFRESH_FROM, REFRESH_TO = "08:00", "21:40"
+REFRESH_FROM, REFRESH_TO = "00:00", "23:59"
 REFRESH_COOLDOWN_S = 20; FRESH_MIN = 40
 RESTOCK_MIN = 5; RESTOCK_DELTA = 3
 MORNING_STOCK_MIN = 5
 OPEN_STOCK_MIN = 1
 ANTIDUP_DROP = 0.03
 MASS_SHARE = 0.02; MASS_CRITICAL_PCT = 70
-QUIET_FROM, QUIET_TO = "21:30", "06:00"
+QUIET_FROM, QUIET_TO = "00:00", "00:00"
 DIGEST_TIME = "06:00"; SECURITY_DIGEST = "09:00"
 CRITICAL_REPEAT_MIN = 5
 POST_EDIT_WINDOW_MIN = 10; POSTS_LIST = 15

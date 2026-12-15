@@ -23,8 +23,7 @@ _T = {}
 DEFAULTS = {"announce_city": "📢 Объявление для вашего города скоро появится."}
 
 def _cats_raw(u):
-    raw = (u["cats_on"] or "").split(",") if u["cats_on"] else list(cfg.DEFAULT_CATS)
-    return [] if raw == [OFF] else raw
+    return db.parse_cats(u["cats_on"]) if u["cats_on"] else list(cfg.DEFAULT_CATS)
 
 def _clean_addr(raw, url):
     txt = raw.replace(url, "") if url else raw

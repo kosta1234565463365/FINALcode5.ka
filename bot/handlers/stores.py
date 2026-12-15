@@ -3,7 +3,7 @@ import asyncio
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
-from aiogram.fsm.state import StateFilter
+from aiogram.filters import StateFilter
 
 from core import db, tasks, audit
 from core import config as cfg

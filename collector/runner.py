@@ -100,6 +100,27 @@ def full_stores():
 
 def full_pass(f, bm):
     stores = full_stores()
+    # ротация X5: подписанные каждую волну + N остальных по кругу (бюджет запросов)
+    try:
+        have = {x[0] for x in stores}
+        _c = db.get_conn()
+        pool = [r["store_id"] for r in _c.execute(
+            "SELECT store_id FROM stores WHERE network=? AND store_id NOT LIKE 'OSM%' "
+            "AND status IN ('active','expected') ORDER BY COALESCE(last_ping,0) ASC",
+            (NET,)).fetchall()]
+        _c.close()
+        pool = [x for x in pool if x not in have]
+        if pool:
+            per = max(1, int(db.sget("rot_per_wave", "50") or 50))
+            take = pool[:per]
+            _c = db.get_conn()
+            _c.execute("UPDATE stores SET last_ping=? WHERE store_id IN (%s)"
+                       % ",".join("?" * len(take)), (db.now_ts(), *take))
+            _c.commit(); _c.close()
+            stores = list(stores) + [(x, "") for x in take]
+            logger.info(f"[Runner] ротация X5: +{len(take)} из очереди {len(pool)}")
+    except Exception as e:
+        logger.warning(f"[Runner] ротация X5: {e}")
     if not stores:
         logger.warning("[Runner] нет магазинов Пятёрочки"); return 0
     logger.info(f"[Runner] магазинов в круге: {len(stores)} (только {NET})")

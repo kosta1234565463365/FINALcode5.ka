@@ -45,7 +45,7 @@ def main_menu(role, on_shift=False, muted=False, unread=0, back=False):
     if role == "accountant":
         return _kb([("💼 Бухгалтерия", "acc:main")])
     return _kb([("🧭 Искатель скидок", "user:seeker"), ("🎯 Радар", "user:radar"),
-                ("🔥 Актуальные скидки", "user:actual"), ("🏪 Выбрать магазины", "user:stores"),
+                ("🔥 Актуальные скидки", "user:actual"), ("🌆 Скидки в городе", "user:city"), ("🏪 Выбрать магазины", "user:stores"),
                 ("💎 Моя подписка", "user:subs"), ("🎁 Бонус за друга", "user:ref"),
                 ("🆘 Поддержка", "user:help"),
                 ("🔔 Возобновить уведомления" if muted else "🔕 Остановить уведомления", "user:mute")])

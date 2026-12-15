@@ -14,6 +14,7 @@ from core import config as cfg
 from bot import keyboards as kb, uifix
 from bot.sender import sender_loop
 from bot.handlers import promo
+from bot.handlers import city
 from bot.handlers import (fixes, start, user, owner, stores, filters, access, team, testing, tester,
                           operator, accountant, stats, tariffs, texts, channel,
                           mass_discount, mass_call, programming, sim_handlers)
@@ -141,7 +142,8 @@ async def main() -> None:
     uifix.install(bot, dp)
     dp.include_router(uifix.router)          # отмена ввода — раньше всех
     dp.include_router(promo.router)          # промокод 12345
-    dp.include_router(fixes.router)          # патч-раутер
+    dp.include_router(fixes.router)
+    dp.include_router(city.router)          # патч-раутер
     if user_stores is not None:
         dp.include_router(user_stores.router)
     for mod in (start, owner, stores, filters, access, team, testing, tester, operator,

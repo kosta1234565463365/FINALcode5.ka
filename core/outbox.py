@@ -12,7 +12,7 @@ SILENT_STORE = {"paused", "alarm", "broken", "deleted"}
 
 def _in_quiet() -> bool:
     now = datetime.now(MSK).strftime("%H:%M")
-    return now >= QUIET_FROM or now < QUIET_TO
+    return False  # тихие часы сняты владельцем
 
 
 def gate(uid, store_id=None, kind='deal', critical=False):

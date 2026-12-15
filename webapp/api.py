@@ -306,12 +306,13 @@ def build_deals(c: sqlite3.Connection, sids: list[str], limit: int) -> list[dict
         WITH last AS (SELECT store_id, plu, MAX(ts) mts FROM prices
                       WHERE store_id IN ({ph}) GROUP BY store_id, plu)
         SELECT p.store_id, p.plu, p.regular, p.price, p.discount_pct, p.stock,
-               p.promo_type, p.ts, pr.name, pr.category_name,
+               p.promo_type, p.ts, pr.name, pr.category_name, pr.img_url,
                COALESCE(p.stock_suspect,0) susp_stock
         FROM prices p
         JOIN last l ON l.store_id=p.store_id AND l.plu=p.plu AND l.mts=p.ts
         LEFT JOIN products pr ON pr.plu=p.plu
         WHERE p.store_id IN ({ph}) AND p.regular > p.price AND p.price > 0
+          AND p.stock > 0 AND COALESCE(p.stock_suspect,0)=0
         ORDER BY p.discount_pct DESC, p.price ASC LIMIT ?""",
                      (*sids, *sids, limit)).fetchall()
     if not rows:
@@ -321,8 +322,13 @@ def build_deals(c: sqlite3.Connection, sids: list[str], limit: int) -> list[dict
     hist: dict[tuple, list] = {}
     obs: dict[tuple, set] = {}
     since = now() - 21 * DAY
-    hrows = c.execute(f"""SELECT store_id, plu, price, regular, ts FROM prices
-        WHERE store_id IN ({ph}) AND ts>=? ORDER BY ts ASC""", (*sids, since)).fetchall()
+    c.execute("CREATE TEMP TABLE IF NOT EXISTS _dpairs(store_id TEXT, plu TEXT)")
+    c.execute("DELETE FROM _dpairs")
+    c.executemany("INSERT INTO _dpairs VALUES(?,?)", list(pairs))
+    c.execute("CREATE INDEX IF NOT EXISTS _dpidx ON _dpairs(store_id,plu)")
+    hrows = c.execute("""SELECT p.store_id, p.plu, p.price, p.regular, p.ts FROM prices p
+        JOIN _dpairs d ON d.store_id=p.store_id AND d.plu=p.plu
+        WHERE p.ts>=? ORDER BY p.ts ASC""", (since,)).fetchall()
     for h in hrows:
         k = (h["store_id"], h["plu"])
         if k not in pairs:
@@ -357,6 +363,7 @@ def build_deals(c: sqlite3.Connection, sids: list[str], limit: int) -> list[dict
         out.append({
             "id": f"d{i}", "store": r["store_id"], "plu": str(r["plu"]),
             "name": name, "cat": cat, "emo": product_emo(name, cat),
+            "img": r["img_url"] or "",
             "regular": reg, "price": price, "pct": pct,
             "stock": int(stock) if stock is not None else 0,
             "stockSuspect": bool(r["susp_stock"]),
@@ -481,7 +488,18 @@ def bootstrap(ctx: dict = Depends(auth)):
         ids = {s["id"] for s in keep}
 
         scan_ids = sorted(ids | sel_set)
-        deals = build_deals(c, scan_ids, BOOT_DEALS)
+        # свои точки: квота на магазин, чтобы чужие 99% не вытеснили мой магазин
+        mine = []
+        for _sid in sorted(sel_set):
+            mine += build_deals(c, [_sid], 60)
+        mine.sort(key=lambda d: -d["pct"])
+        mine = mine[:BOOT_DEALS // 2]
+        seen = {(d["store"], d["plu"]) for d in mine}
+        room = max(0, BOOT_DEALS - len(mine))
+        city = build_deals(c, scan_ids, BOOT_DEALS) if room else []
+        deals = mine + [d for d in city if (d["store"], d["plu"]) not in seen][:room]
+        for _i, _d in enumerate(deals, 1):
+            _d["id"] = f"d{_i}"
 
         until = int(u["active_until"] or 0)
         bal = c.execute("""SELECT COALESCE(SUM(amount),0) s FROM balance_ledger

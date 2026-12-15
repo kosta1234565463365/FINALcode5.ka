@@ -1,0 +1,12 @@
+.env
+*.db
+*.db-wal
+*.db-shm
+venv/
+__pycache__/
+backups/
+*.log
+*.bak*
+probe_*.json
+duckdns.sh
+_dead_backup/

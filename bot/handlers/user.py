@@ -4,7 +4,7 @@ from datetime import datetime
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery, BufferedInputFile
 from aiogram.fsm.context import FSMContext
-from aiogram.fsm.state import StateFilter
+from aiogram.filters import StateFilter
 
 from core import db, tasks
 from core import config as cfg
@@ -20,8 +20,7 @@ _ACTUAL, _PICK, _BC, _REF_CD = {}, {}, {}, {}
 def _hm(): return datetime.now(cfg.MSK).strftime("%H:%M")
 
 def _cats_raw(u):
-    raw = (u["cats_on"] or "").split(",") if u["cats_on"] else list(cfg.DEFAULT_CATS)
-    return [] if raw == [OFF] else raw
+    return db.parse_cats(u["cats_on"]) if u["cats_on"] else list(cfg.DEFAULT_CATS)
 
 # ---------- меню / навигация ----------
 @router.callback_query(F.data == "main:back")
@@ -162,7 +161,10 @@ async def radar_cat(cb: CallbackQuery):
         await cb.message.edit_text("В каталоге пока нет товаров с фото.", reply_markup=kb.back("user:rcats")); await cb.answer(); return
     from utils import media
     media_list = await media.build_album([{"img": p["img_url"]} for p in page])
-    if media_list: await cb.message.answer_media_group(media_list)
+    if media_list:
+        from aiogram.types import InputMediaPhoto
+        group = [m if isinstance(m, InputMediaPhoto) else InputMediaPhoto(media=m) for m in media_list]
+        await cb.message.answer_media_group(group)
     txt = "Выберите товар для слежки, любые изменения цены будут вам присылаться автоматически:\n" + \
           "\n".join(f"{i}. {p['name']}" for i, p in enumerate(page, 1))
     await cb.message.answer(txt, reply_markup=kb.nums_kb(list(range(1, len(page) + 1)), prefix="user:rpick"))

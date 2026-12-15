@@ -234,9 +234,32 @@ def stores_change_allowed(uid) -> bool:
 def mark_stores_change(uid):
     set_user_field(uid, "last_stores_change", now_ts())
 
+def parse_cats(raw):
+    """cats_on разделён запятой, но внутри названий категорий тоже есть запятые.
+    Жадно склеиваем куски до совпадения с одним из 18 канонов."""
+    from core.config import ALL_CATS
+    s = (raw or "").strip()
+    if not s or s == "!":
+        return []
+    known = set(ALL_CATS)
+    out, buf = [], ""
+    for part in s.split(","):
+        p = part.strip()
+        if not p:
+            continue
+        cand = (buf + ", " + p) if buf else p
+        if cand in known:
+            out.append(cand); buf = ""
+        elif p in known:
+            out.append(p); buf = ""
+        else:
+            buf = cand
+    return out
+
+
 def cats_on(u):
     raw = (u["cats_on"] or "") if u else ""
-    return [s for s in raw.split(",") if s] or list(DEFAULT_CATS)
+    return parse_cats(raw) or list(DEFAULT_CATS)
 
 # ---------- radar ----------
 def add_radar(uid, query):
@@ -352,8 +375,17 @@ def set_deal_status(sid, plu, status):
 
 # ---------- alerts ----------
 def add_alert(text, level='info', store_id='', repeat_group='', critical=0):
-    c = get_conn(); c.execute("INSERT INTO owner_alerts (ts,level,text,store_id,repeat_group,critical) VALUES(?,?,?,?,?,?)",
-        (now_ts(), level, text, store_id, repeat_group, critical)); c.commit(); c.close()
+    c = get_conn()
+    try:
+        if repeat_group:
+            dup = c.execute("SELECT id FROM owner_alerts WHERE repeat_group=? AND ts>?",
+                            (repeat_group, now_ts() - 6*3600)).fetchone()
+            if dup:
+                return
+        c.execute("INSERT INTO owner_alerts (ts,level,text,store_id,repeat_group,critical) VALUES(?,?,?,?,?,?)",
+            (now_ts(), level, text, store_id, repeat_group, critical)); c.commit()
+    finally:
+        c.close()
 
 def fetch_unacked_alerts(limit=5):
     c = get_conn(); rs = c.execute("SELECT id,level,text,store_id,critical FROM owner_alerts WHERE acknowledged=0 ORDER BY ts DESC LIMIT ?", (limit,)).fetchall(); c.close(); return rs
@@ -476,11 +508,15 @@ def sset(k, v):
 def kill_switch() -> bool: return sget("kill_switch", "0") == "1"
 
 def push_notification(uid, sid, addr, plu, name, reg, price, pct, stock, silent, img, tag, kind='deal'):
-    c = get_conn(); c.execute("""INSERT INTO notifications
-        (user_id,store_id,addr,plu,name,reg,price,pct,stock,silent,img_url,tag,kind,created_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-        (uid, sid, addr, plu, name, reg, price, pct, stock, silent, img, tag, kind, now_ts()))
-    c.commit(); c.close()
+    c = get_conn()
+    try:
+        c.execute("""INSERT INTO notifications
+        (user_id,store_id,addr,plu,name,reg,price,pct,stock,silent,img_url,tag,kind,created_at,ts)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (uid, sid, addr, plu, name, reg, price, pct, stock, silent, img, tag, kind, now_ts(), now_ts()))
+        c.commit()
+    finally:
+        c.close()
 
 def pending_notifications(limit=30):
     c = get_conn(); rs = c.execute("SELECT * FROM notifications WHERE sent=0 ORDER BY id LIMIT ?", (limit,)).fetchall(); c.close(); return rs

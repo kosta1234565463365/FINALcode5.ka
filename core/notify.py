@@ -63,7 +63,7 @@ def _candidates(conn, sids, since, limit):
 
 def build_notifications(dry=False) -> int:
     hour = _hour()
-    wave = "morning7" if hour == 7 else ("morning8" if hour == 8 else "normal")
+    wave = "normal"  # расписание снято: утренних волн больше нет
     cap = _cap()
     conn = db.get_conn()
     users = conn.execute("SELECT * FROM users WHERE role='user' AND active_until>?", (db.now_ts(),)).fetchall()

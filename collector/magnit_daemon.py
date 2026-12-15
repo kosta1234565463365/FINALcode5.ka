@@ -143,21 +143,24 @@ def scan_store(code, stype, until_pct, max_pages):
     return out, pages
 
 
-def upsert_product(c, plu, name, now):
+def upsert_product(c, plu, name, now, img=""):
     if not plu or not name:
         return
     cat = cats.category_of(name) or "Сезонные и прочие"
     if c.execute("SELECT plu FROM products WHERE plu=?", (plu,)).fetchone():
-        c.execute("""UPDATE products SET name=?, category_name=?, last_seen_at=?
-                     WHERE plu=?""", (name, cat, now, plu))
+        c.execute("""UPDATE products SET name=?, category_name=?, last_seen_at=?,
+                     img_url=COALESCE(NULLIF(?,''),img_url)
+                     WHERE plu=?""", (name, cat, now, img or "", plu))
     else:
         c.execute("""INSERT INTO products
             (plu, barcode, name, category_id, category_name, img_url, first_seen_at, last_seen_at)
             VALUES (?,?,?,?,?,?,?,?)""",
-                  (plu, "", name, "", cat, "", now, now))
+                  (plu, "", name, "", cat, img or "", now, now))
 
 
 def write_items(c, code, items, now, window):
+    """Дедуп по ЦЕНЕ без временного окна: те же regular+price → UPDATE ts/stock, строку не плодим.
+    window оставлен в сигнатуре для совместимости с вызовом."""
     ins, skip, susp, edible = 0, 0, 0, 0
     for x in items:
         if not x["plu"] or x["price"] is None:
@@ -168,19 +171,33 @@ def write_items(c, code, items, now, window):
         f = food.classify(x["name"])
         if f == 1:
             edible += 1
-        old = c.execute("""SELECT id FROM prices
-            WHERE store_id=? AND plu=? AND price=? AND ts>? LIMIT 1""",
-                        (code, x["plu"], x["price"], now - window)).fetchone()
-        if old:
+        reg = x["old_price"]
+        price = x["price"]
+        last = c.execute("""SELECT id, regular, price FROM prices
+            WHERE store_id=? AND plu=? AND source='api'
+            ORDER BY ts DESC, id DESC LIMIT 1""", (code, x["plu"])).fetchone()
+        same = False
+        if last is not None and last["price"] is not None:
+            price_eq = abs(last["price"] - price) < 0.01
+            if last["regular"] is None and reg is None:
+                reg_eq = True
+            elif last["regular"] is not None and reg is not None:
+                reg_eq = abs(last["regular"] - reg) < 0.01
+            else:
+                reg_eq = False
+            same = price_eq and reg_eq
+        upsert_product(c, x["plu"], x["name"], now, x.get("img_url", ""))
+        if same:
+            c.execute("""UPDATE prices SET ts=?, stock=?, stock_suspect=?, in_food=?
+                         WHERE id=?""", (now, stock, bad, f, last["id"]))
             skip += 1
             continue
         c.execute("""INSERT INTO prices
             (store_id, plu, regular, price, discount_pct, stock, source, promo_type,
              ts, stock_suspect, in_food)
             VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                  (code, x["plu"], x["old_price"], x["price"], x["discount_pct"],
+                  (code, x["plu"], reg, price, x["discount_pct"],
                    stock, "api", "card" if x["card_only"] else "promo", now, bad, f))
-        upsert_product(c, x["plu"], x["name"], now)
         ins += 1
     return ins, skip, susp, edible
 
@@ -294,6 +311,20 @@ def main():
         log(f"--- цикл {cycles}: +цен={c_ins} еда={c_food} дубл={c_skip} "
             f"страниц={c_pages} упоров={c_cap} подозр={c_susp} пустых={c_empty} "
             f"| пройдено {done}/{total} | строк={rows} | БД={db_size_mb()}МБ")
+        # генерация уведомлений: не чаще раза в 30 мин (ритм ближе к канонным волнам)
+        try:
+            _r = c.execute("SELECT v FROM settings WHERE k='magnit_notify_ts'").fetchone()
+            _lastn = int((_r["v"] if _r else "0") or 0)
+            _now = int(time.time())
+            if _now - _lastn >= 1800:
+                from core import notify as _notify
+                _n = _notify.build_notifications()
+                c.execute("INSERT OR REPLACE INTO settings (k,v) VALUES (?,?)",
+                          ("magnit_notify_ts", str(_now)))
+                c.commit()
+                log(f"уведомлений поставлено: {_n}")
+        except Exception as e:
+            log(f"notify: {str(e)[:90]}")
         rm = retention(c, a.retention_days)
         if rm:
             log(f"ретенция: удалено {rm}")

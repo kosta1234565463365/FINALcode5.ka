@@ -3,7 +3,8 @@ from datetime import datetime
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
-from aiogram.fsm.state import State, StatesGroup, StateFilter
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.filters import StateFilter
 
 from core import db, audit
 from core import config as cfg
@@ -167,7 +168,7 @@ async def cfg_radar_val(m: Message, state: FSMContext):
 @router.callback_query(F.data.startswith("op:cfgcat:"))
 async def cfg_cat(cb: CallbackQuery):
     tid = int(cb.data.split(":")[2]); t = db.get_ticket(tid); u = db.get_user(t["user_id"])
-    raw = (u["cats_on"] or "").split(",") if u["cats_on"] else list(cfg.DEFAULT_CATS)
+    raw = db.parse_cats(u["cats_on"]) or list(cfg.DEFAULT_CATS)
     on = [] if raw == ["!"] else raw
     names = [c.split(" ", 1)[1] for c in kb.CATS]
     await cb.message.answer("📂 Категории клиента (тап — вкл/выкл):",
@@ -179,7 +180,7 @@ async def cfg_cat(cb: CallbackQuery):
 async def cfg_cat_toggle(cb: CallbackQuery):
     p = cb.data.split(":"); tid, i = int(p[2]), int(p[3])
     t = db.get_ticket(tid); u = db.get_user(t["user_id"])
-    raw = (u["cats_on"] or "").split(",") if u["cats_on"] else list(cfg.DEFAULT_CATS)
+    raw = db.parse_cats(u["cats_on"]) or list(cfg.DEFAULT_CATS)
     if raw == ["!"]: raw = []
     name = [c.split(" ", 1)[1] for c in kb.CATS][i]
     if name in raw: raw.remove(name)
