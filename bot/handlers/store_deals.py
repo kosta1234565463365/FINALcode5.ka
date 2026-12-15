@@ -1,13 +1,22 @@
-# bot/handlers/store_deals.py v1.0 — раздел магазина: новые 🆕 + старые скидки, пагинация
+# bot/handlers/store_deals.py v1.1 — раздел магазина: новые 🆕 + старые, фильтр категорий
 from aiogram import Router, F
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 from core import db
+from core import config as cfg
 
 router = Router()
 _SD = {}
 PAGE = 10
 NEW_WINDOW = 86400
 NET_LABEL = {"pyaterochka": "🟣 Пятёрочка", "magnit": "🔴 Магнит", "dixy": "🟡 Дикси"}
+
+
+def _cats(u):
+    if not u:
+        return list(cfg.DEFAULT_CATS)
+    if (u["cats_on"] or "") == "!":
+        return []
+    return db.cats_on(u)
 
 
 def _new_plus(uid, sid):
@@ -24,6 +33,7 @@ def _rows(uid, sid):
     addr = (s["address"] if s else "") or sid
     net = (s["network"] if s else "") or "pyaterochka"
     fresh = _new_plus(uid, sid)
+    cats = _cats(db.get_user(uid))
     c = db.get_conn()
     rs = c.execute("""SELECT p.plu, p.regular, p.price, p.discount_pct, p.stock, p.promo_type,
                              pr.name, pr.category_name, pr.img_url
@@ -33,16 +43,20 @@ def _rows(uid, sid):
                         AND COALESCE(p.stock_suspect,0)=0
                         AND p.ts=(SELECT MAX(ts) FROM prices x
                                   WHERE x.store_id=p.store_id AND x.plu=p.plu)
-                      ORDER BY p.discount_pct DESC, p.price ASC LIMIT 200""", (sid,)).fetchall()
+                      ORDER BY p.discount_pct DESC, p.price ASC LIMIT 600""", (sid,)).fetchall()
     c.close()
     out = []
     for r in rs:
         d = dict(r)
+        if cats and d.get("category_name") and d["category_name"] not in cats:
+            continue
         d["store_id"] = sid
         d["address"] = addr
         d["network"] = net
         d["is_new"] = d["plu"] in fresh
         out.append(d)
+        if len(out) >= 200:
+            break
     out.sort(key=lambda d: (0 if d["is_new"] else 1, -(d["discount_pct"] or 0)))
     return out, addr, net
 
@@ -59,8 +73,9 @@ def _markup(sid, n, page, pages, start):
             InlineKeyboardButton(text=f"{page + 1}/{pages}", callback_data=f"user:sd:{sid}"),
             InlineKeyboardButton(text="➡️", callback_data=f"user:sdp:{sid}:{min(pages - 1, page + 1)}"),
         ])
-    grid.append([InlineKeyboardButton(text="🔄 Обновить", callback_data=f"user:sd:{sid}"),
-                 InlineKeyboardButton(text="🔙 Назад", callback_data="main:back")])
+    grid.append([InlineKeyboardButton(text="🎚 Порог и каталоги", callback_data="user:seeker"),
+                 InlineKeyboardButton(text="🔄 Обновить", callback_data=f"user:sd:{sid}")])
+    grid.append([InlineKeyboardButton(text="🔙 Назад", callback_data="main:back")])
     return InlineKeyboardMarkup(inline_keyboard=grid)
 
 
@@ -70,10 +85,12 @@ async def _show(cb, sid, page=0):
     _SD[uid] = {"sid": sid, "rows": rows}
     if not rows:
         await cb.message.edit_text(
-            f"<b>{addr}</b>\n\nАктивных скидок сейчас нет.",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="🔄 Обновить", callback_data=f"user:sd:{sid}"),
-                InlineKeyboardButton(text="🔙 Назад", callback_data="main:back")]]))
+            f"<b>{addr}</b>\n\nПодходящих скидок нет.\n"
+            f"Включи больше каталогов или снизь порог.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🎚 Порог и каталоги", callback_data="user:seeker")],
+                [InlineKeyboardButton(text="🔄 Обновить", callback_data=f"user:sd:{sid}"),
+                 InlineKeyboardButton(text="🔙 Назад", callback_data="main:back")]]))
         await cb.answer()
         return
     pages = max(1, (len(rows) + PAGE - 1) // PAGE)
