@@ -1,9 +1,11 @@
-# collector/fetcher.py v3.8 CANON
+# collector/fetcher.py v3.9 CANON
 # Ядро: Camoufox fetch(credentials:include), include_restrict, limit=100 offset+=len, паузы 1.5-2.5.
 # v3.3: окно<=1000, 400/404 без ретраев, экспоненциальная пауза.
 # v3.6: без перезапусков; челлендж 45с -> пауза 30мин; 2 NetworkError -> пауза 15мин.
 # v3.7: передышка 25-35с после каждых 6 запросов; браузер не рвём внутри сбора.
 # v3.8: суточное наблюдение БЕЗ акции (source='base') мимо дедупа -> stable_7d ожил.
+# v3.9: адаптивная пауза 15м→1ч→3ч→6ч при повторных отказах, сброс по успеху.
+#       Счётчик в settings — переживает перезапуск службы.
 import json, time, random, logging
 from datetime import datetime
 from typing import List, Dict, Optional, Tuple, Any
@@ -18,6 +20,8 @@ logger = logging.getLogger(__name__)
 HOST = "https://5d." + "5ka.ru"
 MAX_WINDOW = 1000
 BREATH_EVERY = 6
+BACKOFF = (900, 3600, 10800, 21600)   # 15м, 1ч, 3ч, 6ч
+STREAK_KEY = "x5_fail_streak"
 
 
 def _day_start() -> int:
@@ -40,9 +44,33 @@ class Fetcher:
     def _blocked(self) -> bool:
         return time.time() < self._blocked_until
 
+    def _streak(self) -> int:
+        try:
+            return int(db.sget(STREAK_KEY, "0") or 0)
+        except Exception:
+            return 0
+
+    def _streak_set(self, n: int) -> None:
+        try:
+            db.sset(STREAK_KEY, str(n))
+        except Exception:
+            pass
+
+    def _cool_reset(self) -> None:
+        n = self._streak()
+        if n:
+            logger.info(f"[Fetcher] успех после {n} отказов подряд — счётчик сброшен")
+            self._streak_set(0)
+
     def _cool(self, seconds: int, why: str):
-        self._blocked_until = time.time() + seconds
-        logger.warning(f"[Fetcher] {why} — пауза {seconds//60} мин, запросы не шлём")
+        """Адаптивная пауза: чем дольше нас режут, тем дольше отдыхаем.
+        Даёт IP реальные часы покоя вместо долбёжки каждые 15 минут."""
+        streak = self._streak()
+        wait = max(seconds, BACKOFF[min(streak, len(BACKOFF) - 1)])
+        self._streak_set(streak + 1)
+        self._blocked_until = time.time() + wait
+        logger.warning(f"[Fetcher] {why} — пауза {wait // 60} мин "
+                       f"(отказов подряд: {streak + 1}), запросы не шлём")
         try:
             self.browser.stop()
         except Exception:
@@ -79,6 +107,7 @@ class Fetcher:
                 r = self.browser.page.evaluate(self._js, url)
                 s = r.get("s") if r else None
                 if s == 200:
+                    self._cool_reset()
                     return r
                 if s in (400, 404):
                     logger.warning(f"[Fetcher] HTTP {s} (без ретрая) | {url[:95]} | {str(r.get('t'))[:90]}")
