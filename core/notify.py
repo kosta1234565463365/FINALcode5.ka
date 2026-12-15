@@ -1,8 +1,11 @@
-# core/notify.py v2.2 CANON — генератор уведомлений: latest-per-pair, лимит, NULL-остаток, Магнит
+# core/notify.py v2.3 CANON — квота на магазин, окно 24ч, round-robin: X5 больше не вытесняется
 from datetime import datetime
 from core import db
 from core.config import (MSK, ANTIDUP_DROP, RESTOCK_MIN, RESTOCK_DELTA,
                          MORNING_STOCK_MIN, OPEN_STOCK_MIN, MASS_SHARE, MASS_CRITICAL_PCT)
+
+PER_STORE = 6          # сколько кандидатов берём с одного магазина
+LOOKBACK_S = 86400     # окно наблюдения вместо «с последнего уведомления»
 
 
 def _hour(): return datetime.now(MSK).hour
@@ -43,22 +46,50 @@ def _reg_price(r):
 
 
 def _candidates(conn, sids, since, limit):
+    """Квота PER_STORE на магазин: Магнит с −99% больше не вытесняет X5 с −62%."""
     ph = ",".join("?" * len(sids))
     return conn.execute(f"""
         WITH last AS (SELECT store_id, plu, MAX(ts) mts FROM prices
-                      WHERE store_id IN ({ph}) GROUP BY store_id, plu)
-        SELECT p.store_id, p.plu, p.regular, p.price, p.discount_pct, p.stock,
-               p.promo_type, p.ts, pr.name, pr.category_name, pr.img_url, s.address
-        FROM prices p
-        JOIN last l ON l.store_id=p.store_id AND l.plu=p.plu AND l.mts=p.ts
-        JOIN products pr ON pr.plu=p.plu
-        JOIN stores s ON s.store_id=p.store_id
-        WHERE p.store_id IN ({ph}) AND p.ts>?
-          AND (p.stock IS NULL OR p.stock>0)
-          AND COALESCE(p.stock_suspect,0)=0
-          AND p.price>0
-        ORDER BY p.discount_pct DESC, p.price ASC
-        LIMIT ?""", (*sids, *sids, since, limit)).fetchall()
+                      WHERE store_id IN ({ph}) GROUP BY store_id, plu),
+        ranked AS (
+            SELECT p.store_id, p.plu, p.regular, p.price, p.discount_pct, p.stock,
+                   p.promo_type, p.ts, pr.name, pr.category_name, pr.img_url, s.address,
+                   ROW_NUMBER() OVER (PARTITION BY p.store_id
+                                      ORDER BY p.discount_pct DESC, p.price ASC) rn
+            FROM prices p
+            JOIN last l ON l.store_id=p.store_id AND l.plu=p.plu AND l.mts=p.ts
+            JOIN products pr ON pr.plu=p.plu
+            JOIN stores s ON s.store_id=p.store_id
+            WHERE p.store_id IN ({ph}) AND p.ts>?
+              AND (p.stock IS NULL OR p.stock>0)
+              AND COALESCE(p.stock_suspect,0)=0
+              AND p.price>0 AND p.regular>p.price)
+        SELECT store_id, plu, regular, price, discount_pct, stock, promo_type, ts,
+               name, category_name, img_url, address
+        FROM ranked WHERE rn<=?
+        ORDER BY discount_pct DESC, price ASC
+        LIMIT ?""", (*sids, *sids, since, PER_STORE, limit)).fetchall()
+
+
+def _round_robin(rows):
+    """Чередуем магазины: каждый получает место, а не только топ по скидке."""
+    by = {}
+    for r in rows:
+        by.setdefault(r["store_id"], []).append(r)
+    order = sorted(by, key=lambda s: -(by[s][0]["discount_pct"] or 0))
+    out = []
+    i = 0
+    while True:
+        hit = False
+        for sid in order:
+            lst = by[sid]
+            if i < len(lst):
+                out.append(lst[i])
+                hit = True
+        if not hit:
+            break
+        i += 1
+    return out
 
 
 def build_notifications(dry=False) -> int:
@@ -78,9 +109,8 @@ def build_notifications(dry=False) -> int:
             "SELECT store_id FROM user_stores WHERE user_id=?", (uid,))]
         if not sids:
             continue
-        last = conn.execute("SELECT MAX(created_at) t FROM notifications WHERE user_id=?",
-                            (uid,)).fetchone()["t"] or 0
-        rows = _candidates(conn, sids, last, cap * 6)
+        since = db.now_ts() - LOOKBACK_S
+        rows = _round_robin(_candidates(conn, sids, since, cap * 20))
         radars = [r for r in db.list_radar(uid) if r["enabled"]]
         mine = 0
         for r in rows:
@@ -180,14 +210,13 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", dest="dry", action="store_true")
     a = ap.parse_args()
-    print("=== NOTIFY v2.2 ===", flush=True)
-    print(f"лимит на юзера за прогон: {_cap()} (settings notify_cap)", flush=True)
+    print("=== NOTIFY v2.3 ===", flush=True)
+    print(f"лимит на юзера: {_cap()} · квота на магазин: {PER_STORE} · окно: {LOOKBACK_S//3600}ч", flush=True)
     c = db.get_conn()
     for u in c.execute("SELECT user_id,role,active_until,seeker_pct,cats_on FROM users"):
         sids = [r["store_id"] for r in c.execute("SELECT store_id FROM user_stores WHERE user_id=?", (u["user_id"],))]
         ok = u["role"] == "user" and (u["active_until"] or 0) > db.now_ts()
         print(f"  {u['user_id']} role={u['role']:9} порог={u['seeker_pct']} точек={len(sids)} "
-              f"cats={'пусто→канон 6' if not u['cats_on'] else str(len(u['cats_on'].split(',')))} "
               f"→ {'✅ получит' if ok and sids else '❌'}", flush=True)
     c.close()
     n = build_notifications(dry=True)
