@@ -1,4 +1,4 @@
-# bot/main.py v4.5 CANON — + промокод и магазины пользователя
+# bot/main.py v4.6 CANON — + промокод, магазины пользователя, раздел скидок магазина
 import os
 import asyncio
 import logging
@@ -15,6 +15,7 @@ from bot import keyboards as kb, uifix
 from bot.sender import sender_loop
 from bot.handlers import promo
 from bot.handlers import city
+from bot.handlers import store_deals
 from bot.handlers import (fixes, start, user, owner, stores, filters, access, team, testing, tester,
                           operator, accountant, stats, tariffs, texts, channel,
                           mass_discount, mass_call, programming, sim_handlers)
@@ -24,7 +25,6 @@ try:
 except Exception:
     user_stores = None
 
-
 def load_env() -> None:
     p = Path(__file__).resolve().parent.parent / ".env"
     if p.exists():
@@ -33,7 +33,6 @@ def load_env() -> None:
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)
                 os.environ.setdefault(k.strip(), v.strip())
-
 
 async def _critical_loop(bot):
     while True:
@@ -45,7 +44,6 @@ async def _critical_loop(bot):
         except Exception:
             pass
         await asyncio.sleep(60)
-
 
 async def _digest_loop(bot):
     last = ""
@@ -68,7 +66,6 @@ async def _digest_loop(bot):
         except Exception:
             pass
         await asyncio.sleep(300)
-
 
 async def _jobs_loop(bot):
     last_ref = last_sla = last_notsd = last_sup = ""
@@ -128,7 +125,6 @@ async def _jobs_loop(bot):
             pass
         await asyncio.sleep(60)
 
-
 async def main() -> None:
     load_env()
     token = os.getenv("BOT_TOKEN")
@@ -143,7 +139,8 @@ async def main() -> None:
     dp.include_router(uifix.router)          # отмена ввода — раньше всех
     dp.include_router(promo.router)          # промокод 12345
     dp.include_router(fixes.router)
-    dp.include_router(city.router)          # патч-раутер
+    dp.include_router(city.router)
+    dp.include_router(store_deals.router)    # раздел скидок магазина
     if user_stores is not None:
         dp.include_router(user_stores.router)
     for mod in (start, owner, stores, filters, access, team, testing, tester, operator,
@@ -159,12 +156,11 @@ async def main() -> None:
     asyncio.create_task(_digest_loop(bot))
     asyncio.create_task(_jobs_loop(bot))
     try:
-        await bot.send_message(cfg.owner_id(), "✅ Бот готов к работе (v4.5, промокод 12345 включён)")
+        await bot.send_message(cfg.owner_id(), "✅ Бот готов к работе (v4.6, уведомления по магазинам)")
     except Exception:
         pass
-    logging.info("🤖 Бот v4.5 запущен, polling...")
+    logging.info("🤖 Бот v4.6 запущен, polling...")
     await dp.start_polling(bot)
-
 
 if __name__ == "__main__":
     asyncio.run(main())
