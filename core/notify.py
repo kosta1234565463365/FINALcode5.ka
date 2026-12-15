@@ -1,11 +1,37 @@
-# core/notify.py v2.4 CANON — квота на магазин И на сеть: X5 не вытесняется Магнитом
+# core/notify.py v2.5 CANON — квота на магазин и сеть + канон по названию для промо-бакетов X5
 from datetime import datetime
 from core import db
+from core import config as cfg
 from core.config import (MSK, ANTIDUP_DROP, RESTOCK_MIN, RESTOCK_DELTA,
                          MORNING_STOCK_MIN, OPEN_STOCK_MIN, MASS_SHARE, MASS_CRITICAL_PCT)
 
-PER_STORE = 6          # кандидатов с одного магазина
-LOOKBACK_S = 86400     # окно наблюдения
+PER_STORE = 6
+LOOKBACK_S = 86400
+
+# классификатор: имя функции определяем один раз при импорте
+try:
+    import magnit_cats as _mc
+    _CLASSIFY = None
+    for _n in ("classify", "canon", "categorize", "guess", "category_of"):
+        _f = getattr(_mc, _n, None)
+        if callable(_f):
+            _CLASSIFY = _f
+            break
+except Exception:
+    _CLASSIFY = None
+
+
+def _canon_of(name, cat):
+    """X5 кладёт 622 позиции в промо-бакет «Пятёрочка» выручает!» — это не канон.
+    Для таких товаров определяем канон по названию (Птичье молоко → Сладости)."""
+    if cat and cat in cfg.ALL_CATS:
+        return cat
+    if _CLASSIFY and name:
+        try:
+            return _CLASSIFY(name) or cat
+        except Exception:
+            return cat
+    return cat
 
 
 def _hour(): return datetime.now(MSK).hour
@@ -46,7 +72,6 @@ def _reg_price(r):
 
 
 def _candidates(conn, sids, since, limit):
-    """Квота PER_STORE на магазин внутри переданного набора точек."""
     if not sids:
         return []
     ph = ",".join("?" * len(sids))
@@ -74,7 +99,6 @@ def _candidates(conn, sids, since, limit):
 
 
 def _by_network(conn, sids):
-    """Группируем точки пользователя по сети — каждой своя квота кандидатов."""
     if not sids:
         return {}
     ph = ",".join("?" * len(sids))
@@ -87,7 +111,6 @@ def _by_network(conn, sids):
 
 
 def _round_robin(rows):
-    """Чередуем магазины внутри одной сети."""
     by = {}
     for r in rows:
         by.setdefault(r["store_id"], []).append(r)
@@ -99,8 +122,7 @@ def _round_robin(rows):
         for sid in order:
             lst = by[sid]
             if i < len(lst):
-                out.append(lst[i])
-                hit = True
+                out.append(lst[i]); hit = True
         if not hit:
             break
         i += 1
@@ -108,17 +130,15 @@ def _round_robin(rows):
 
 
 def _interleave(buckets):
-    """Чередуем сети: Магнит с −99% не занимает все места раньше X5 с −62%."""
     buckets = [b for b in buckets if b]
-    buckets.sort(key=len)          # меньшая сеть идёт первой — её не задавят
+    buckets.sort(key=len)
     out = []
     i = 0
     while True:
         hit = False
         for b in buckets:
             if i < len(b):
-                out.append(b[i])
-                hit = True
+                out.append(b[i]); hit = True
         if not hit:
             break
         i += 1
@@ -127,7 +147,7 @@ def _interleave(buckets):
 
 def build_notifications(dry=False) -> int:
     hour = _hour()
-    wave = "normal"  # расписание снято: утренних волн больше нет
+    wave = "normal"
     cap = _cap()
     conn = db.get_conn()
     users = conn.execute("SELECT * FROM users WHERE role='user' AND active_until>?", (db.now_ts(),)).fetchall()
@@ -156,8 +176,10 @@ def build_notifications(dry=False) -> int:
             name, cat = r["name"] or "", r["category_name"] or ""
             if _stop_hit(stop, name):
                 continue
-            if cat and cats and cat not in cats:
-                continue
+            if cat and cats:
+                canon = _canon_of(name, cat)
+                if canon and canon not in cats:
+                    continue
             reg, price = _reg_price(r)
             if reg <= price:
                 continue
@@ -170,7 +192,6 @@ def build_notifications(dry=False) -> int:
                 added += 1
                 continue
             old_deal = db.upsert_deal(r["store_id"], r["plu"], price, reg, stock, r["promo_type"] or "")
-            # пополнение остатка
             if old_deal and stock > (old_deal["stock"] or 0) and (
                     stock >= RESTOCK_MIN or stock - (old_deal["stock"] or 0) > RESTOCK_DELTA):
                 db.push_notification(uid, r["store_id"], r["address"], r["plu"], name, reg, price,
@@ -179,7 +200,6 @@ def build_notifications(dry=False) -> int:
                 added += 1
                 mine += 1
                 continue
-            # утро
             if wave == "morning7":
                 is_new = old_deal is None
                 if not is_new and stock <= MORNING_STOCK_MIN:
@@ -190,13 +210,11 @@ def build_notifications(dry=False) -> int:
                     db.set_deal_status(r["store_id"], r["plu"], "paused_stock")
                     continue
                 tag = "❗ Скидка ещё актуальна"
-            # радар приоритетнее порога
             hit_radar = any((rd["query"] == r["plu"].lower() or rd["query"] in name.lower()) for rd in radars)
             if hit_radar and pct >= radpct:
                 tag = f"🎯 РАДАР (-{pct}%)"
             elif not hit_radar and pct < seeker and kind != "hidden":
                 continue
-            # антидубль
             dup = conn.execute("SELECT price FROM active_alerts WHERE user_id=? AND store_id=? AND plu=?",
                                (uid, r["store_id"], r["plu"])).fetchone()
             if dup and price >= dup["price"] * (1 - ANTIDUP_DROP) and wave == "normal":
@@ -247,15 +265,10 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", dest="dry", action="store_true")
     a = ap.parse_args()
-    print("=== NOTIFY v2.4 ===", flush=True)
-    print(f"лимит: {_cap()} · квота/магазин: {PER_STORE} · окно: {LOOKBACK_S//3600}ч · квота на сеть", flush=True)
-    c = db.get_conn()
-    for u in c.execute("SELECT user_id,role,active_until,seeker_pct FROM users"):
-        sids = [r["store_id"] for r in c.execute("SELECT store_id FROM user_stores WHERE user_id=?", (u["user_id"],))]
-        ok = u["role"] == "user" and (u["active_until"] or 0) > db.now_ts()
-        print(f"  {u['user_id']} role={u['role']:9} порог={u['seeker_pct']} точек={len(sids)} "
-              f"→ {'✅ получит' if ok and sids else '❌'}", flush=True)
-    c.close()
+    print("=== NOTIFY v2.5 ===", flush=True)
+    print(f"лимит: {_cap()} · квота/магазин: {PER_STORE} · окно: {LOOKBACK_S//3600}ч", flush=True)
+    print(f"классификатор: {_CLASSIFY.__name__ if _CLASSIFY else 'НЕ НАЙДЕН'}", flush=True)
+    print("Птичье молоко →", _canon_of("Конфеты Птичье молоко", "«Пятёрочка» выручает!"), flush=True)
     n = build_notifications(dry=True)
     print(f"DRY-RUN: было бы поставлено: {n}", flush=True)
     if not a.dry:
