@@ -1,11 +1,11 @@
-# core/notify.py v2.3 CANON — квота на магазин, окно 24ч, round-robin: X5 больше не вытесняется
+# core/notify.py v2.4 CANON — квота на магазин И на сеть: X5 не вытесняется Магнитом
 from datetime import datetime
 from core import db
 from core.config import (MSK, ANTIDUP_DROP, RESTOCK_MIN, RESTOCK_DELTA,
                          MORNING_STOCK_MIN, OPEN_STOCK_MIN, MASS_SHARE, MASS_CRITICAL_PCT)
 
-PER_STORE = 6          # сколько кандидатов берём с одного магазина
-LOOKBACK_S = 86400     # окно наблюдения вместо «с последнего уведомления»
+PER_STORE = 6          # кандидатов с одного магазина
+LOOKBACK_S = 86400     # окно наблюдения
 
 
 def _hour(): return datetime.now(MSK).hour
@@ -46,7 +46,9 @@ def _reg_price(r):
 
 
 def _candidates(conn, sids, since, limit):
-    """Квота PER_STORE на магазин: Магнит с −99% больше не вытесняет X5 с −62%."""
+    """Квота PER_STORE на магазин внутри переданного набора точек."""
+    if not sids:
+        return []
     ph = ",".join("?" * len(sids))
     return conn.execute(f"""
         WITH last AS (SELECT store_id, plu, MAX(ts) mts FROM prices
@@ -71,8 +73,21 @@ def _candidates(conn, sids, since, limit):
         LIMIT ?""", (*sids, *sids, since, PER_STORE, limit)).fetchall()
 
 
+def _by_network(conn, sids):
+    """Группируем точки пользователя по сети — каждой своя квота кандидатов."""
+    if not sids:
+        return {}
+    ph = ",".join("?" * len(sids))
+    groups = {}
+    for r in conn.execute(
+            f"SELECT store_id, COALESCE(NULLIF(network,''),'pyaterochka') net "
+            f"FROM stores WHERE store_id IN ({ph})", tuple(sids)):
+        groups.setdefault(r["net"], []).append(r["store_id"])
+    return groups
+
+
 def _round_robin(rows):
-    """Чередуем магазины: каждый получает место, а не только топ по скидке."""
+    """Чередуем магазины внутри одной сети."""
     by = {}
     for r in rows:
         by.setdefault(r["store_id"], []).append(r)
@@ -85,6 +100,24 @@ def _round_robin(rows):
             lst = by[sid]
             if i < len(lst):
                 out.append(lst[i])
+                hit = True
+        if not hit:
+            break
+        i += 1
+    return out
+
+
+def _interleave(buckets):
+    """Чередуем сети: Магнит с −99% не занимает все места раньше X5 с −62%."""
+    buckets = [b for b in buckets if b]
+    buckets.sort(key=len)          # меньшая сеть идёт первой — её не задавят
+    out = []
+    i = 0
+    while True:
+        hit = False
+        for b in buckets:
+            if i < len(b):
+                out.append(b[i])
                 hit = True
         if not hit:
             break
@@ -110,7 +143,11 @@ def build_notifications(dry=False) -> int:
         if not sids:
             continue
         since = db.now_ts() - LOOKBACK_S
-        rows = _round_robin(_candidates(conn, sids, since, cap * 20))
+        per_net = max(cap * 4, 120)
+        buckets = []
+        for net, nsids in _by_network(conn, sids).items():
+            buckets.append(_round_robin(_candidates(conn, nsids, since, per_net)))
+        rows = _interleave(buckets)
         radars = [r for r in db.list_radar(uid) if r["enabled"]]
         mine = 0
         for r in rows:
@@ -210,17 +247,16 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", dest="dry", action="store_true")
     a = ap.parse_args()
-    print("=== NOTIFY v2.3 ===", flush=True)
-    print(f"лимит на юзера: {_cap()} · квота на магазин: {PER_STORE} · окно: {LOOKBACK_S//3600}ч", flush=True)
+    print("=== NOTIFY v2.4 ===", flush=True)
+    print(f"лимит: {_cap()} · квота/магазин: {PER_STORE} · окно: {LOOKBACK_S//3600}ч · квота на сеть", flush=True)
     c = db.get_conn()
-    for u in c.execute("SELECT user_id,role,active_until,seeker_pct,cats_on FROM users"):
+    for u in c.execute("SELECT user_id,role,active_until,seeker_pct FROM users"):
         sids = [r["store_id"] for r in c.execute("SELECT store_id FROM user_stores WHERE user_id=?", (u["user_id"],))]
         ok = u["role"] == "user" and (u["active_until"] or 0) > db.now_ts()
         print(f"  {u['user_id']} role={u['role']:9} порог={u['seeker_pct']} точек={len(sids)} "
               f"→ {'✅ получит' if ok and sids else '❌'}", flush=True)
     c.close()
     n = build_notifications(dry=True)
-    print(f"DRY-RUN: было бы поставлено уведомлений: {n}", flush=True)
+    print(f"DRY-RUN: было бы поставлено: {n}", flush=True)
     if not a.dry:
-        n2 = build_notifications()
-        print(f"ЗАПИСЬ: поставлено {n2}", flush=True)
+        print(f"ЗАПИСЬ: поставлено {build_notifications()}", flush=True)
