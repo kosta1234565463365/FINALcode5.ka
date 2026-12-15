@@ -1,11 +1,10 @@
-# collector/scheduler.py v3.0 — непрерывный режим: без волн, без сна, без тихих часов
+# collector/scheduler.py v3.1 — непрерывный режим + сторож зависших задач и барьера
+import time
 from datetime import datetime
 from core import db
 from core.config import MSK
 
-# публичный API сохранён (runner не меняется):
-# ensure_today_schedule / get_next_wave / seconds_until_next_wave /
-# mark_wave_executed / wave_kind / is_sleep_window
+STUCK_AFTER_S = 1800
 
 
 def _hm(s):
@@ -29,12 +28,45 @@ def _pending():
     return r
 
 
+def _heal():
+    """Сторож: задачи, застрявшие в running >30 мин, и барьер без живого прозвона.
+    Раньше такая хватка останавливала коллектор навсегда и без единой записи в лог."""
+    now = int(time.time())
+    healed = 0
+    c = db.get_conn()
+    ids = [r["id"] for r in c.execute("SELECT id FROM task_queue WHERE status='running' ORDER BY id")]
+    mc = c.execute("SELECT COUNT(*) c FROM task_queue WHERE task_type='mass_call' AND status='running'").fetchone()["c"]
+    c.close()
+    sig = ",".join(str(i) for i in ids)
+    if ids and sig == db.sget("watch_tasks", ""):
+        since = int(db.sget("watch_tasks_ts", "0") or 0)
+        if since and now - since > STUCK_AFTER_S:
+            c = db.get_conn()
+            c.execute("UPDATE task_queue SET status='failed' WHERE status='running'")
+            c.commit()
+            c.close()
+            db.sset("watch_tasks", "")
+            db.sset("watch_tasks_ts", "0")
+            healed = len(ids)
+    else:
+        db.sset("watch_tasks", sig)
+        db.sset("watch_tasks_ts", str(now))
+    if db.sget("call_barrier", "0") == "1" and not mc:
+        db.sset("call_barrier", "0")
+        healed += 1
+    return healed
+
+
 def ensure_today_schedule():
-    """Непрерывный режим: держим ровно один ожидающий слот, чистим старье."""
+    """Непрерывный режим: ровно один ожидающий слот + сторож + чистка старья."""
     c = db.get_conn()
     c.execute("DELETE FROM wave_schedule WHERE date < date('now','-7 days')")
     c.commit()
     c.close()
+    try:
+        _heal()
+    except Exception:
+        pass
     if _pending():
         return
     c = db.get_conn()
@@ -55,7 +87,6 @@ def get_next_wave():
 
 
 def seconds_until_next_wave():
-    """0 = сканировать сейчас. Пауза между проходами — у runner (60 с)."""
     return 0
 
 
