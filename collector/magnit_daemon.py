@@ -1,13 +1,14 @@
-# collector/magnit_daemon.py v1.5 — категории в 18 канонов + backfill, глубина 12, санити
+# collector/magnit_daemon.py v1.6 — суточная история по охвату + защита статусов человека
 from __future__ import annotations
-
 import argparse
+import math
 import os
 import random
 import signal
 import sqlite3
 import sys
 import time
+from datetime import datetime, timezone, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import magnit_api as m
@@ -16,13 +17,17 @@ import magnit_cats as cats
 
 DB = os.environ.get("DB_PATH", "/opt/5ka_bot/5ka_data.db")
 NET = "magnit"
-PAUSE_MIN = 1.5
-PAUSE_MAX = 2.5
+MSK = timezone(timedelta(hours=3))
+PAUSE_MIN, PAUSE_MAX = 1.5, 2.5
 STOCK_SUSPECT = 500
-EMPTY_ALARM = 3
-EMPTY_BROKEN = 10
+EMPTY_ALARM, EMPTY_BROKEN = 3, 10
 IDLE_SLEEP = 60
 LOW_YIELD = ("MM_MINI", "V1")
+FROZEN = ("paused", "deleted")
+HIST_LIMIT_DEFAULT = 40
+HIST_DAYS_DEFAULT = 21
+OTHER_DAYS_DEFAULT = 3
+RET_EVERY = 1800
 RUN = True
 
 
@@ -37,7 +42,7 @@ signal.signal(signal.SIGINT, _stop)
 
 
 def log(msg):
-    print(time.strftime("%H:%M:%S ") + msg, flush=True)
+    print(time.strftime("%H:%M:%S ") + str(msg), flush=True)
 
 
 def conn():
@@ -47,21 +52,36 @@ def conn():
     return c
 
 
+def day_start():
+    n = datetime.now(MSK)
+    return int(datetime(n.year, n.month, n.day, tzinfo=MSK).timestamp())
+
+
+def sget(c, k, d=""):
+    r = c.execute("SELECT v FROM settings WHERE k=?", (k,)).fetchone()
+    return r["v"] if r else d
+
+
+def sset(c, k, v):
+    c.execute("INSERT OR REPLACE INTO settings (k,v) VALUES(?,?)", (k, str(v)))
+    c.commit()
+
+
 def migrate(c):
     cols = [r[1] for r in c.execute("PRAGMA table_info(prices)")]
-    if "stock_suspect" not in cols:
-        c.execute("ALTER TABLE prices ADD COLUMN stock_suspect INTEGER DEFAULT 0")
-        c.commit()
-        log("миграция: prices.stock_suspect")
-    if "in_food" not in cols:
-        c.execute("ALTER TABLE prices ADD COLUMN in_food INTEGER DEFAULT -1")
-        c.commit()
-        log("миграция: prices.in_food")
+    for col, decl in (("stock_suspect", "INTEGER DEFAULT 0"),
+                      ("in_food", "INTEGER DEFAULT -1")):
+        if col not in cols:
+            c.execute(f"ALTER TABLE prices ADD COLUMN {col} {decl}")
+            c.commit()
+            log(f"миграция: prices.{col}")
     cols = [r[1] for r in c.execute("PRAGMA table_info(stores)")]
     if "store_type" not in cols:
         c.execute("ALTER TABLE stores ADD COLUMN store_type TEXT DEFAULT ''")
         c.commit()
         log("миграция: stores.store_type")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_prices_src ON prices(store_id,plu,source,ts)")
+    c.commit()
 
 
 def db_size_mb():
@@ -74,12 +94,54 @@ def db_size_mb():
     return round(t / 1048576, 1)
 
 
+def hav(lon1, lat1, lon2, lat2):
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = math.radians(lat2 - lat1), math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * 6371.0 * math.asin(math.sqrt(a))
+
+
+def hist_stores(c, limit):
+    """Точки с полной суточной историей: ближайшие к геолокации платящих.
+    Гео нет — берём точки с наибольшим числом акционных пар."""
+    if limit <= 0:
+        return set()
+    rows = [dict(r) for r in c.execute(
+        """SELECT store_id, lon, lat FROM stores
+           WHERE network=? AND COALESCE(status,'') NOT IN ('paused','deleted')""",
+        (NET,))]
+    if not rows:
+        return set()
+    geos = []
+    for u in c.execute("SELECT user_id FROM users WHERE active_until>?", (int(time.time()),)):
+        raw = sget(c, f"ugeo:{u['user_id']}", "")
+        if "," in raw:
+            try:
+                lon, lat = raw.split(",")
+                geos.append((float(lon), float(lat)))
+            except ValueError:
+                pass
+    if geos:
+        def dist(r):
+            return min(hav(g[0], g[1], r["lon"] or 0, r["lat"] or 0) for g in geos)
+        rows.sort(key=dist)
+        picked = [r["store_id"] for r in rows[:limit]]
+        log(f"история: {len(picked)} ближайших к гео точек (гео найдено: {len(geos)})")
+    else:
+        cnt = {r["store_id"]: 0 for r in rows}
+        for r in c.execute("SELECT store_id, COUNT(*) n FROM prices WHERE source='api' GROUP BY store_id"):
+            if r["store_id"] in cnt:
+                cnt[r["store_id"]] = r["n"]
+        picked = sorted(cnt, key=lambda k: -cnt[k])[:limit]
+        log(f"история: гео нет — взял {len(picked)} точек с максимумом цен")
+    return set(picked)
+
+
 def backfill_cats(c):
-    """Проставить канонические категории всем товарам Магнита. X5 не трогаем."""
     rows = c.execute("""SELECT DISTINCT pr.plu, pr.name, pr.category_name
-        FROM products pr JOIN prices p ON p.plu=pr.plu
-        JOIN stores s ON s.store_id=p.store_id
-        WHERE s.network=?""", (NET,)).fetchall()
+                        FROM products pr JOIN prices p ON p.plu=pr.plu
+                        JOIN stores s ON s.store_id=p.store_id
+                        WHERE s.network=?""", (NET,)).fetchall()
     log(f"товаров Магнита к разметке: {len(rows)}")
     upd, dist = [], {}
     for r in rows:
@@ -94,23 +156,20 @@ def backfill_cats(c):
     log(f"обновлено категорий: {len(upd)}")
     for cat in cats.CATS:
         log(f"   {dist.get(cat, 0):>7}  {cat}")
-    left = c.execute("""SELECT COUNT(DISTINCT pr.plu) FROM products pr
-        JOIN prices p ON p.plu=pr.plu JOIN stores s ON s.store_id=p.store_id
-        WHERE s.network=? AND pr.category_name IN ('Магнит','')""", (NET,)).fetchone()[0]
-    log(f"осталось без канона: {left}")
-    log(f"X5 не тронут: {c.execute(chr(83)+'ELECT COUNT(*) FROM stores WHERE network=' + chr(39) + 'pyaterochka' + chr(39)).fetchone()[0]}")
 
 
 def pick(c, batch, city, low_hours):
     cutoff = int(time.time()) - int(low_hours * 3600)
     ph = ",".join("?" * len(LOW_YIELD))
+    fz = ",".join("?" * len(FROZEN))
     q = f"""SELECT store_id, COALESCE(NULLIF(store_type,''),'MM') st,
                    COALESCE(empty_streak,0) es
             FROM stores WHERE network=?
+              AND COALESCE(status,'') NOT IN ({fz})
               AND (COALESCE(NULLIF(store_type,''),'MM') NOT IN ({ph})
                    OR COALESCE(last_ping,0) < ?)
               AND (COALESCE(status,'') != 'broken' OR COALESCE(last_ping,0) < ?)"""
-    args = [NET, *LOW_YIELD, cutoff, cutoff]
+    args = [NET, *FROZEN, *LOW_YIELD, cutoff, cutoff]
     if city:
         q += " AND city=?"
         args.append(city)
@@ -121,11 +180,10 @@ def pick(c, batch, city, low_hours):
 
 def scan_store(code, stype, until_pct, max_pages):
     out, seen, offset, pages = [], set(), 0, 0
-    while pages < max_pages:
+    while pages < max_pages and RUN:
         res = m.catalog(code, offset=offset, sort="discount", order="desc",
                         only_discount=True, store_type=stype)
-        items = res["items"]
-        pg = res["pagination"]
+        items, pg = res["items"], res["pagination"]
         pages += 1
         if not items:
             break
@@ -149,19 +207,28 @@ def upsert_product(c, plu, name, now, img=""):
     cat = cats.category_of(name) or "Сезонные и прочие"
     if c.execute("SELECT plu FROM products WHERE plu=?", (plu,)).fetchone():
         c.execute("""UPDATE products SET name=?, category_name=?, last_seen_at=?,
-                     img_url=COALESCE(NULLIF(?,''),img_url)
+                            img_url=COALESCE(NULLIF(?,''),img_url)
                      WHERE plu=?""", (name, cat, now, img or "", plu))
     else:
         c.execute("""INSERT INTO products
-            (plu, barcode, name, category_id, category_name, img_url, first_seen_at, last_seen_at)
-            VALUES (?,?,?,?,?,?,?,?)""",
+                     (plu, barcode, name, category_id, category_name, img_url,
+                      first_seen_at, last_seen_at)
+                     VALUES (?,?,?,?,?,?,?,?)""",
                   (plu, "", name, "", cat, img or "", now, now))
 
 
-def write_items(c, code, items, now, window):
-    """Дедуп по ЦЕНЕ без временного окна: те же regular+price → UPDATE ts/stock, строку не плодим.
-    window оставлен в сигнатуре для совместимости с вызовом."""
-    ins, skip, susp, edible = 0, 0, 0, 0
+def _same(a, b):
+    if a is None and b is None:
+        return True
+    if a is None or b is None:
+        return False
+    return abs(a - b) < 0.01
+
+
+def write_items(c, code, items, now, ds, full):
+    """full=True  — одно наблюдение В СУТКИ на пару (+ строка при смене цены).
+       full=False — прежний дедуп по цене: UPDATE ts, строку не плодим."""
+    ins, skip, susp, edible, days_new = 0, 0, 0, 0, 0
     for x in items:
         if not x["plu"] or x["price"] is None:
             continue
@@ -171,58 +238,98 @@ def write_items(c, code, items, now, window):
         f = food.classify(x["name"])
         if f == 1:
             edible += 1
-        reg = x["old_price"]
-        price = x["price"]
-        last = c.execute("""SELECT id, regular, price FROM prices
-            WHERE store_id=? AND plu=? AND source='api'
-            ORDER BY ts DESC, id DESC LIMIT 1""", (code, x["plu"])).fetchone()
-        same = False
-        if last is not None and last["price"] is not None:
-            price_eq = abs(last["price"] - price) < 0.01
-            if last["regular"] is None and reg is None:
-                reg_eq = True
-            elif last["regular"] is not None and reg is not None:
-                reg_eq = abs(last["regular"] - reg) < 0.01
-            else:
-                reg_eq = False
-            same = price_eq and reg_eq
+        reg, price = x["old_price"], x["price"]
         upsert_product(c, x["plu"], x["name"], now, x.get("img_url", ""))
-        if same:
-            c.execute("""UPDATE prices SET ts=?, stock=?, stock_suspect=?, in_food=?
-                         WHERE id=?""", (now, stock, bad, f, last["id"]))
-            skip += 1
-            continue
+        promo = "card" if x["card_only"] else "promo"
+
+        if full:
+            today = c.execute("""SELECT id, regular, price FROM prices
+                                 WHERE store_id=? AND plu=? AND source='api' AND ts>=?
+                                 ORDER BY ts DESC, id DESC LIMIT 1""",
+                              (code, x["plu"], ds)).fetchone()
+            if today is not None and _same(today["price"], price) and _same(today["regular"], reg):
+                c.execute("""UPDATE prices SET ts=?, stock=?, stock_suspect=?, in_food=?
+                             WHERE id=?""", (now, stock, bad, f, today["id"]))
+                skip += 1
+                continue
+            if today is None:
+                days_new += 1
+        else:
+            last = c.execute("""SELECT id, regular, price FROM prices
+                                WHERE store_id=? AND plu=? AND source='api'
+                                ORDER BY ts DESC, id DESC LIMIT 1""",
+                             (code, x["plu"])).fetchone()
+            if last is not None and _same(last["price"], price) and _same(last["regular"], reg):
+                c.execute("""UPDATE prices SET ts=?, stock=?, stock_suspect=?, in_food=?
+                             WHERE id=?""", (now, stock, bad, f, last["id"]))
+                skip += 1
+                continue
+
         c.execute("""INSERT INTO prices
-            (store_id, plu, regular, price, discount_pct, stock, source, promo_type,
-             ts, stock_suspect, in_food)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                  (code, x["plu"], reg, price, x["discount_pct"],
-                   stock, "api", "card" if x["card_only"] else "promo", now, bad, f))
+                     (store_id, plu, regular, price, discount_pct, stock, source,
+                      promo_type, ts, stock_suspect, in_food)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                  (code, x["plu"], reg, price, x["discount_pct"], stock,
+                   "api", promo, now, bad, f))
         ins += 1
-    return ins, skip, susp, edible
+    return ins, skip, susp, edible, days_new
 
 
 def update_status(c, code, n_items, prev_es, now):
+    """Статусы человека (paused/deleted) — неприкосновенны."""
+    row = c.execute("SELECT status FROM stores WHERE store_id=?", (code,)).fetchone()
+    cur = (row["status"] if row else "") or ""
+    if cur in FROZEN:
+        c.execute("UPDATE stores SET last_ping=? WHERE store_id=?", (now, code))
+        return cur
     if n_items == 0:
         es = prev_es + 1
         st = "broken" if es >= EMPTY_BROKEN else ("alarm" if es >= EMPTY_ALARM else "expected")
-        c.execute("""UPDATE stores SET empty_streak=?, status=?, last_ping=?, last_seen_at=?,
-                     last_error=? WHERE store_id=?""",
+        c.execute("""UPDATE stores SET empty_streak=?, status=?, last_ping=?,
+                            last_seen_at=?, last_error=? WHERE store_id=?""",
                   (es, st, now, now, f"пусто {es} раз", code))
         return st
     c.execute("""UPDATE stores SET empty_streak=0, status='active', last_ping=?,
-                 last_seen_at=?, last_error='' WHERE store_id=?""", (now, now, code))
+                        last_seen_at=?, last_error='' WHERE store_id=?""", (now, now, code))
     return "active"
 
 
-def retention(c, days):
-    if days <= 0:
+def retention(c, hist_set, hist_days, other_days):
+    """Двухуровневая чистка. Последняя строка каждой пары неприкосновенна."""
+    if hist_days <= 0 and other_days <= 0:
         return 0
-    cutoff = int(time.time()) - days * 86400
-    n = c.execute("""DELETE FROM prices WHERE ts<? AND store_id IN
-                     (SELECT store_id FROM stores WHERE network=?)""", (cutoff, NET)).rowcount
+    now = int(time.time())
+    c.execute("CREATE TEMP TABLE IF NOT EXISTS _keep(id INTEGER PRIMARY KEY)")
+    c.execute("DELETE FROM _keep")
+    c.execute("INSERT INTO _keep SELECT MAX(id) FROM prices GROUP BY store_id, plu")
+    c.execute("CREATE TEMP TABLE IF NOT EXISTS _hist(store_id TEXT PRIMARY KEY)")
+    c.execute("DELETE FROM _hist")
+    if hist_set:
+        c.executemany("INSERT OR IGNORE INTO _hist VALUES(?)", [(s,) for s in hist_set])
+    n = 0
+    if other_days > 0:
+        n += c.execute("""DELETE FROM prices WHERE id IN (
+            SELECT p.id FROM prices p
+            LEFT JOIN _keep k ON k.id=p.id
+            LEFT JOIN _hist h ON h.store_id=p.store_id
+            WHERE k.id IS NULL AND h.store_id IS NULL AND p.ts<?
+              AND p.store_id IN (SELECT store_id FROM stores WHERE network=?))""",
+                       (now - other_days * 86400, NET)).rowcount
+    if hist_days > 0:
+        n += c.execute("""DELETE FROM prices WHERE id IN (
+            SELECT p.id FROM prices p
+            LEFT JOIN _keep k ON k.id=p.id
+            JOIN _hist h ON h.store_id=p.store_id
+            WHERE k.id IS NULL AND p.ts<?)""",
+                       (now - hist_days * 86400,)).rowcount
     c.commit()
     return n
+
+
+def deep_pairs(c):
+    return c.execute("""SELECT COUNT(*) FROM (
+        SELECT 1 FROM prices GROUP BY store_id, plu
+        HAVING COUNT(DISTINCT ts/86400)>=3)""").fetchone()[0]
 
 
 def main():
@@ -233,12 +340,14 @@ def main():
     p.add_argument("--until-pct", dest="until_pct", type=int, default=50)
     p.add_argument("--dedup-hours", dest="dedup_hours", type=float, default=6.0)
     p.add_argument("--low-yield-hours", dest="low_yield_hours", type=float, default=24.0)
+    p.add_argument("--hist-limit", dest="hist_limit", type=int, default=-1)
+    p.add_argument("--hist-days", dest="hist_days", type=int, default=-1)
+    p.add_argument("--other-days", dest="other_days", type=int, default=-1)
     p.add_argument("--retention-days", dest="retention_days", type=int, default=0)
     p.add_argument("--backfill-cats", dest="backfill_cats", action="store_true")
     p.add_argument("--once", action="store_true")
     p.add_argument("--max-cycles", type=int, default=0)
     a = p.parse_args()
-    window = int(a.dedup_hours * 3600)
 
     c = conn()
     migrate(c)
@@ -248,18 +357,26 @@ def main():
         c.close()
         return
 
+    hl = a.hist_limit if a.hist_limit >= 0 else int(sget(c, "hist_full_limit", HIST_LIMIT_DEFAULT) or 0)
+    hd = a.hist_days if a.hist_days >= 0 else int(sget(c, "hist_days", HIST_DAYS_DEFAULT) or 0)
+    od = a.other_days if a.other_days >= 0 else int(sget(c, "hist_other_days", OTHER_DAYS_DEFAULT) or 0)
+    sset(c, "hist_full_limit", hl)
+    sset(c, "hist_days", hd)
+    sset(c, "hist_other_days", od)
+    hist_set = hist_stores(c, hl)
+
     total = c.execute("SELECT COUNT(*) FROM stores WHERE network=?", (NET,)).fetchone()[0]
-    low = c.execute(f"""SELECT COUNT(*) FROM stores WHERE network=?
-                        AND COALESCE(NULLIF(store_type,''),'MM')
-                        IN ({",".join("?"*len(LOW_YIELD))})""",
-                    (NET, *LOW_YIELD)).fetchone()[0]
-    log(f"=== MAGNIT DAEMON v1.5 === магазинов: {total} (малоурожайных {low}) | город={a.city or 'все'}")
-    log(f"батч={a.batch} порог={a.until_pct}% макс_страниц={a.pages} "
-        f"дедуп={a.dedup_hours}ч пустые_форматы={a.low_yield_hours}ч "
-        f"санити>{STOCK_SUSPECT} БД={db_size_mb()}МБ")
+    frozen = c.execute(f"""SELECT COUNT(*) FROM stores WHERE network=?
+                           AND COALESCE(status,'') IN ({",".join("?"*len(FROZEN))})""",
+                       (NET, *FROZEN)).fetchone()[0]
+    log(f"=== MAGNIT DAEMON v1.6 === магазинов: {total} (на паузе/удалено: {frozen})")
+    log(f"история: {len(hist_set)} точек × {hd} дн суточно | остальные {od} дн | "
+        f"батч={a.batch} порог={a.until_pct}% стр≤{a.pages} БД={db_size_mb()}МБ")
 
     cycles = 0
-    g_ins = g_skip = g_susp = g_empty = g_pages = g_cap = g_food = 0
+    g_ins = g_skip = g_days = g_susp = g_empty = g_pages = g_cap = g_food = 0
+    last_ret = 0
+    deep = deep_pairs(c)
     while RUN:
         stores = pick(c, a.batch, a.city, a.low_yield_hours)
         if not stores:
@@ -267,7 +384,8 @@ def main():
             time.sleep(IDLE_SLEEP)
             continue
         cycles += 1
-        c_ins = c_skip = c_susp = c_empty = c_pages = c_cap = c_food = 0
+        ds = day_start()
+        c_ins = c_skip = c_days = c_susp = c_empty = c_pages = c_cap = c_food = 0
         for code, stype, es in stores:
             if not RUN:
                 break
@@ -278,63 +396,59 @@ def main():
                 time.sleep(5)
                 continue
             now = int(time.time())
-            ins, skip, susp, edible = write_items(c, code, items, now, window)
+            full = code in hist_set
+            ins, skip, susp, edible, dnew = write_items(c, code, items, now, ds, full)
             st = update_status(c, code, len(items), es, now)
             c.commit()
-            c_ins += ins
-            c_skip += skip
-            c_susp += susp
-            c_pages += pages
-            c_food += edible
-            hit_cap = pages >= a.pages and items and all(
-                (x["discount_pct"] or 0) >= a.until_pct for x in items)
-            if hit_cap:
+            c_ins += ins; c_skip += skip; c_days += dnew; c_susp += susp
+            c_pages += pages; c_food += edible
+            if pages >= a.pages and items and all((x["discount_pct"] or 0) >= a.until_pct for x in items):
                 c_cap += 1
             if not items:
                 c_empty += 1
-            deep = sum(1 for x in items if (x["discount_pct"] or 0) >= a.until_pct)
-            log(f"{code} [{stype}] стр={pages}{'⚠️ЛИМИТ' if hit_cap else ''} "
-                f"акц={len(items)} глуб={deep} еда={edible} +цен={ins} "
-                f"дубл={skip} подозр={susp} → {st}")
+            dp = sum(1 for x in items if (x["discount_pct"] or 0) >= a.until_pct)
+            log(f"{code} [{stype}] стр={pages} акц={len(items)} глуб={dp} еда={edible} "
+                f"+цен={ins} новых_суток={dnew} дубл={skip} подозр={susp} "
+                f"{'ИСТ' if full else 'дедуп'} → {st}")
             time.sleep(random.uniform(PAUSE_MIN, PAUSE_MAX))
-        g_ins += c_ins
-        g_skip += c_skip
-        g_susp += c_susp
-        g_empty += c_empty
-        g_pages += c_pages
-        g_cap += c_cap
-        g_food += c_food
+
+        g_ins += c_ins; g_skip += c_skip; g_days += c_days; g_susp += c_susp
+        g_empty += c_empty; g_pages += c_pages; g_cap += c_cap; g_food += c_food
         done = c.execute("""SELECT COUNT(*) FROM stores WHERE network=?
                             AND COALESCE(last_ping,0)>0""", (NET,)).fetchone()[0]
-        rows = c.execute("""SELECT COUNT(*) FROM prices p JOIN stores s ON s.store_id=p.store_id
-                            WHERE s.network=?""", (NET,)).fetchone()[0]
-        log(f"--- цикл {cycles}: +цен={c_ins} еда={c_food} дубл={c_skip} "
-            f"страниц={c_pages} упоров={c_cap} подозр={c_susp} пустых={c_empty} "
-            f"| пройдено {done}/{total} | строк={rows} | БД={db_size_mb()}МБ")
-        # генерация уведомлений: не чаще раза в 30 мин (ритм ближе к канонным волнам)
+        rows = c.execute("SELECT COUNT(*) FROM prices").fetchone()[0]
+        log(f"--- цикл {cycles}: +цен={c_ins} новых_суток={c_days} дубл={c_skip} "
+            f"стр={c_pages} упоров={c_cap} пустых={c_empty} | пройдено {done}/{total} "
+            f"| строк={rows} | пар≥3сут={deep} | БД={db_size_mb()}МБ")
+
         try:
-            _r = c.execute("SELECT v FROM settings WHERE k='magnit_notify_ts'").fetchone()
-            _lastn = int((_r["v"] if _r else "0") or 0)
-            _now = int(time.time())
-            if _now - _lastn >= 1800:
+            lastn = int(sget(c, "magnit_notify_ts", "0") or 0)
+            if int(time.time()) - lastn >= 1800:
                 from core import notify as _notify
-                _n = _notify.build_notifications()
-                c.execute("INSERT OR REPLACE INTO settings (k,v) VALUES (?,?)",
-                          ("magnit_notify_ts", str(_now)))
-                c.commit()
-                log(f"уведомлений поставлено: {_n}")
+                n = _notify.build_notifications()
+                sset(c, "magnit_notify_ts", int(time.time()))
+                log(f"уведомлений поставлено: {n}")
         except Exception as e:
             log(f"notify: {str(e)[:90]}")
-        rm = retention(c, a.retention_days)
-        if rm:
-            log(f"ретенция: удалено {rm}")
+
+        if time.time() - last_ret >= RET_EVERY:
+            last_ret = time.time()
+            rm = retention(c, hist_set, hd, od)
+            if a.retention_days > 0:
+                cut = int(time.time()) - a.retention_days * 86400
+                rm += c.execute("""DELETE FROM prices WHERE ts<? AND store_id IN
+                                   (SELECT store_id FROM stores WHERE network=?)""",
+                                (cut, NET)).rowcount
+                c.commit()
+            deep = deep_pairs(c)
+            log(f"ретенция: удалено {rm} | пар≥3сут={deep} | БД={db_size_mb()}МБ")
+
         if a.once or (a.max_cycles and cycles >= a.max_cycles):
             break
         time.sleep(random.uniform(3, 6))
 
-    log(f"ИТОГ: циклов={cycles} +цен={g_ins} еда={g_food} дублей={g_skip} "
-        f"страниц={g_pages} упоров={g_cap} подозр={g_susp} пустых={g_empty} "
-        f"БД={db_size_mb()}МБ")
+    log(f"ИТОГ: циклов={cycles} +цен={g_ins} новых_суток={g_days} дубл={g_skip} "
+        f"стр={g_pages} упоров={g_cap} пустых={g_empty} БД={db_size_mb()}МБ")
     c.close()
 
 
