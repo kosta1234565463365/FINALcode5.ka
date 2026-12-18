@@ -611,19 +611,8 @@ function renderDeals(){
   const p=$('#p-deals'),f=S.f;
   if(S.loading){p.innerHTML=skeletons(6);return}
   const all=visibleDeals(),list=all.slice(0,S.page);
-  const sv=S.views.map(v=>'<button class="fchip cy" data-view="'+esc(v.id)+'">⭐ '+esc(v.n)+'<span class="x" data-vdel="'+esc(v.id)+'">✕</span></button>').join('');
   p.innerHTML=netBanner()+
   '<div class="search"><span>🔎</span><input id="dq" placeholder="Товар или адрес…" value="'+esc(f.q)+'" autocomplete="off">'+(f.q?'<button class="cl" id="dqc">✕</button>':'')+'</div>'+
-  '<div class="fbar">'+
-    '<button class="fchip '+(f.scope==='mine'?'on':'')+'" data-scope="mine">🏪 Мои ('+S.sel.size+')</button>'+
-    '<button class="fchip '+(f.scope==='city'?'on cy':'')+'" data-scope="city">🌆 Весь город</button>'+
-    '<button class="fchip '+(f.chain==='x5'?'on x5':'')+'" data-chain="x5">🟣 Пятёрочка</button>'+
-    '<button class="fchip '+(f.chain==='mg'?'on mg':'')+'" data-chain="mg">🔴 Магнит</button>'+
-    '<button class="fchip '+(f.onlyFood?'on':'')+'" data-food="1">🥗 Только еда</button>'+
-    '<button class="fchip" id="scanPick">🔍 Скан товара</button>'+sv+
-    '<button class="fchip" id="saveView">💾 Сохранить вид</button></div>'+
-  '<div class="fbar"><button class="fchip '+(f.cat==='all'?'on':'')+'" data-cat="all">Все каталоги</button>'+
-    CATS.map((c,i)=>'<button class="fchip '+(f.cat===i?'on':'')+'" data-cat="'+i+'">'+c[0]+' '+esc(c[1])+'</button>').join('')+'</div>'+
   '<div class="crow" style="margin:2px 0 10px"><label>Сортировка</label><select id="dsort">'+
     [['pct','Скидка ↓'],['price','Цена ↑'],['save','Экономия ₽ ↓'],['near','Ближе ко мне'],['fresh','Свежие'],['stock','Мало остатка']]
     .map(o=>'<option value="'+o[0]+'"'+(f.sort===o[0]?' selected':'')+'>'+o[1]+'</option>').join('')+'</select>'+
@@ -666,14 +655,9 @@ function wireDeals(all){
   if(q){let t;q.oninput=()=>{clearTimeout(t);t=setTimeout(()=>{S.f.q=q.value;S.page=20;save();renderDeals();
     const n=$('#dq');if(n){n.focus();n.setSelectionRange(n.value.length,n.value.length)}},220)}}
   const qc=$('#dqc',p);if(qc)qc.onclick=()=>{S.f.q='';S.page=20;save();renderDeals();Snd.play('tap')};
-  $$('[data-scope]',p).forEach(b=>b.onclick=()=>{S.f.scope=b.dataset.scope;S.page=20;save();renderDeals();paintHeader();Snd.play('tap');hap()});
-  $$('[data-chain]',p).forEach(b=>b.onclick=()=>{S.f.chain=S.f.chain===b.dataset.chain?'all':b.dataset.chain;S.page=20;save();renderDeals();Snd.play('tap');hap()});
-  $$('[data-cat]',p).forEach(b=>b.onclick=()=>{S.f.cat=b.dataset.cat==='all'?'all':+b.dataset.cat;S.page=20;save();renderDeals();Snd.play('tap');hap()});
-  const fb=$('[data-food]',p);if(fb)fb.onclick=()=>{S.f.onlyFood=!S.f.onlyFood;S.page=20;save();renderDeals();Snd.play('tap');hap()};
   $('#dsort',p).onchange=e=>{S.f.sort=e.target.value;S.page=20;save();renderDeals();Snd.play('tick')};
   $('#bulkT',p).onclick=()=>{S.bulkMode=!S.bulkMode;S.bulk.clear();renderDeals();Snd.play('tap');hap()};
   const m=$('#more',p);if(m)m.onclick=()=>{S.page+=20;renderDeals();Snd.play('tick')};
-  $('#scanPick',p).onclick=()=>scanPickSheet();
   $$('[data-deal]',p).forEach(b=>b.onclick=()=>{
     const id=b.dataset.deal;
     if(S.bulkMode){S.bulk.has(id)?S.bulk.delete(id):S.bulk.add(id);b.classList.toggle('sel',S.bulk.has(id));
@@ -698,19 +682,6 @@ function wireDeals(all){
   const bN=$('#bNone',p);if(bN)bN.onclick=()=>{S.bulk.clear();renderDeals();Snd.play('tick')};
   const lo=$('#lower',p);if(lo)lo.onclick=()=>setThreshold(40);
   const rs=$('#reset',p);if(rs)rs.onclick=()=>{S.f={chain:'all',cat:'all',q:'',sort:'pct',scope:'city',onlyFood:false};S.page=20;save();renderDeals();Snd.play('add')};
-  $$('[data-view]',p).forEach(b=>b.onclick=async e=>{
-    if(e.target.dataset.vdel){
-      const id=e.target.dataset.vdel,i=S.views.findIndex(v=>v.id===id),v=S.views[i];
-      if(!v)return;
-      S.views.splice(i,1);renderDeals();Snd.play('del');
-      await sync('/api/views/'+encodeURIComponent(id),null,'DELETE',()=>{S.views.splice(i,0,v)});
-      toast('Вид «'+v.n+'» удалён',{icon:'🗑',undo:async()=>{S.views.splice(i,0,v);renderDeals();await sync('/api/views',v)}});
-      return}
-    const v=S.views.find(x=>x.id===b.dataset.view);if(!v)return;
-    S.f={...S.f,...v.f};S.minPct=clamp(Math.max(40,v.min||40),40,99);S.page=20;save();
-    renderDeals();paintHeader();Snd.play('add');hap('medium');toast('Вид «'+v.n+'» применён',{icon:'⭐'});
-  });
-  $('#saveView',p).onclick=saveViewSheet;
   bindCommon(p);
 }
 async function radarAdd(q,plu,cat,emo,pct){
