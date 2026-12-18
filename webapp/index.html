@@ -625,6 +625,7 @@ function renderDeals(){
   const all=visibleDeals(),list=all.slice(0,S.page);
   p.innerHTML=netBanner()+
   '<div class="search"><span>🔎</span><input id="dq" placeholder="Товар или адрес…" value="'+esc(f.q)+'" autocomplete="off">'+(f.q?'<button class="cl" id="dqc">✕</button>':'')+'</div>'+
+  '<div class="row" style="margin:0 0 10px"><button class="btn cy sm bl" id="smart">🔎 Умный поиск: название, штрихкод, ссылка или камера</button></div>'+
   '<div class="crow" style="margin:2px 0 10px"><label>Сортировка</label><select id="dsort">'+
     [['pct','Скидка ↓'],['price','Цена ↑'],['save','Экономия ₽ ↓'],['near','Ближе ко мне'],['fresh','Свежие'],['stock','Мало остатка']]
     .map(o=>'<option value="'+o[0]+'"'+(f.sort===o[0]?' selected':'')+'>'+o[1]+'</option>').join('')+'</select>'+
@@ -671,6 +672,7 @@ function wireDeals(all){
   if(q){let t;q.oninput=()=>{clearTimeout(t);t=setTimeout(()=>{S.f.q=q.value;S.page=20;save();renderDeals();
     const n=$('#dq');if(n){n.focus();n.setSelectionRange(n.value.length,n.value.length)}},220)}}
   const qc=$('#dqc',p);if(qc)qc.onclick=()=>{S.f.q='';S.page=20;save();renderDeals();Snd.play('tap')};
+  $('#smart',p).onclick=()=>smartSearchSheet();
   $('#dsort',p).onchange=e=>{S.f.sort=e.target.value;S.page=20;save();renderDeals();Snd.play('tick')};
   $('#bulkT',p).onclick=()=>{S.bulkMode=!S.bulkMode;S.bulk.clear();renderDeals();Snd.play('tap');hap()};
   const m=$('#more',p);if(m)m.onclick=()=>{S.page+=20;renderDeals();Snd.play('tick')};
@@ -870,6 +872,170 @@ function barcodeSheet(plu){
   $$('[data-bcd]').forEach(b=>b.onclick=()=>{closeSheet();openDeal(b.dataset.bcd)});
   Snd.play('tick');
 }
+/* ═══ Умный поиск и сканер ═══ */
+const normQ=s=>String(s||'').toLowerCase().replace(/ё/g,'е').replace(/[^а-яa-z0-9\s]/g,' ').replace(/\s+/g,' ').trim();
+function lev(a,b){if(a===b)return 0;const m=a.length,n=b.length;if(!m)return n;if(!n)return m;
+  let prev=Array.from({length:n+1},(_,j)=>j);
+  for(let i=1;i<=m;i++){const cur=[i];
+    for(let j=1;j<=n;j++)cur[j]=Math.min(prev[j]+1,cur[j-1]+1,prev[j-1]+(a[i-1]===b[j-1]?0:1));
+    prev=cur}
+  return prev[n]}
+function fuzzyScore(query,name){
+  const qt=normQ(query).split(' ').filter(w=>w.length>2);
+  const nt=normQ(name).split(' ').filter(Boolean);
+  if(!qt.length||!nt.length)return 0;
+  let sum=0;
+  for(const q of qt){
+    let best=0;
+    for(const n of nt){
+      if(n===q){best=1;break}
+      if(n.includes(q)||q.includes(n)){best=Math.max(best,.85);continue}
+      const sim=1-lev(q,n)/Math.max(q.length,n.length);
+      if(sim>best)best=sim;
+    }
+    sum+=best>=.6?best:0;
+  }
+  return sum/qt.length;
+}
+const CATKEYS=[['чипс','снек','сухарик','попкорн','начос'],['хлеб','батон','выпечк','булк','лаваш'],['вода','сок','напит','лимонад','кола','квас','энергет'],
+['шоколад','конфет','сладост','печень','торт','зефир','мармелад'],['готов','обед','ужин','кулинар','салат'],['пельмен','заморож','вареник','пицц','морожен'],
+['молок','творог','сыр','кефир','йогурт','яйц','сметан','ряженк'],['овощ','фрукт','яблок','банан','томат','помидор','огурец','орех','ягод'],
+['крупа','рис','гречк','макарон','мука','сахар','масл','хлопь'],['мясо','колбас','сосиск','куриц','говяд','свинин','фарш','ветчин'],
+['рыба','креветк','сельд','лосос','краб','тунец','икр'],['здоров','без сахар','протеин','фитнес'],['детск','подгузник','пюре','смес'],
+['бытов','порошок','моющ','чистя','губк'],['гигиен','шампун','зубн','аптек','крем','мыло','дезодор'],['животн','корм','кот','пес','наполнит'],
+['кухн','дом','дач','посуд','фольг','пергамент'],['сезон','проч']];
+function guessCat(q){
+  const n=normQ(q);let best=-1,bestHits=0;
+  CATKEYS.forEach((keys,i)=>{const hits=keys.filter(k=>n.includes(k)).length;
+    if(hits>bestHits){bestHits=hits;best=i}});
+  return bestHits?best:-1;
+}
+function uniqProducts(list){
+  const by=new Map();
+  list.forEach(d=>{const k=d.plu||normQ(d.name);
+    const cur=by.get(k);
+    if(!cur||d.price<cur.d.price)by.set(k,{d,n:(cur?cur.n:0)+1});
+    else cur.n++;});
+  return [...by.values()];
+}
+function extractCode(v){
+  const s=v.trim();
+  if(/^https?:\/\//i.test(s)){
+    const m=s.match(/\/product\/(\d{6,})/)||s.match(/(\d{8,})/);
+    return m?m[1]:null;
+  }
+  if(/^\d{6,}$/.test(s))return s;
+  return null;
+}
+function handleScanCode(code){
+  const hits=S.deals.filter(d=>d.plu===code);
+  if(hits.length){
+    const best=hits.reduce((a,b)=>a.price<b.price?a:b);
+    closeSheet();Snd.play('coin');hapN('success');
+    toast('Товар найден: '+best.name,{kind:'ok',icon:'✅',ms:3000});
+    scanSheet(best);return;
+  }
+  const byName=S.deals.filter(d=>normQ(d.name).includes(normQ(code)));
+  if(byName.length){closeSheet();scanSheet(byName[0]);return}
+  toast('Код '+code+' не найден в базе скидок. Попробуй поиск по названию.',{kind:'bad',icon:'🔍',ms:4500});
+  smartSearchSheet(code);
+}
+function smartSearchSheet(prefill){
+  openSheet('<h3>🔎 Умный поиск товара</h3><p class="sub">Название, штрихкод или ссылка на товар. Понимаю неточный ввод: «чипсы в пряной креветкой» → нужные чипсы. Если совсем не понял — покажу всю категорию.</p>'+
+   '<div class="search" style="margin:0"><span>🔎</span><input id="ssq" placeholder="Lays пряная креветка, 4607065000013, ссылка…" autocomplete="off" value="'+esc(prefill||'')+'"></div>'+
+   '<div class="row" style="margin:10px 0 0"><button class="btn cy sm" id="ssCam" style="flex:1">📷 Камера</button><button class="btn gh sm" id="ssQr" style="flex:1">▦ QR Telegram</button></div>'+
+   '<div id="ssres"></div>'+
+   '<div class="row" style="margin-top:12px"><button class="btn gh" data-close>Закрыть</button></div>');
+  const q=$('#ssq'),box=$('#ssres');
+  setTimeout(()=>{if(q){q.focus();if(prefill)run()}},260);
+  let t;
+  const run=()=>{
+    const v=q.value.trim();
+    if(v.length<2){box.innerHTML='';return}
+    const code=extractCode(v);
+    if(code){
+      const hits=S.deals.filter(d=>d.plu===code);
+      if(hits.length){
+        const u=uniqProducts(hits);
+        box.innerHTML='<p class="hint">Найдено по коду '+esc(code)+':</p>'+ssRows(u);
+        bindSs(box);return;
+      }
+      box.innerHTML='<div class="banner warn"><em>🔍</em><div>Код <b>'+esc(code)+'</b> не найден среди загруженных скидок. Попробуй название.</div></div>';
+      return;
+    }
+    const scored=uniqProducts(S.deals).map(x=>({...x,s:fuzzyScore(v,x.d.name)})).filter(x=>x.s>=.5).sort((a,b)=>b.s-a.s||a.d.price-b.d.price);
+    if(scored.length){box.innerHTML=ssRows(scored.slice(0,10));bindSs(box);return}
+    const cat=guessCat(v);
+    if(cat>=0){
+      const all=uniqProducts(S.deals.filter(d=>d.cat===cat)).sort((a,b)=>b.d.pct-a.d.pct);
+      box.innerHTML='<div class="banner warn"><em>🧺</em><div>Точного совпадения нет. Показываю все товары категории <b>'+esc(CATS[cat][1])+'</b> — выбери сам.</div></div>'+
+        (all.length?ssRows(all.slice(0,20)):'<p class="hint">В этой категории пока нет скидок.</p>');
+      bindSs(box);return;
+    }
+    const top=uniqProducts(S.deals).sort((a,b)=>b.d.pct-a.d.pct).slice(0,12);
+    box.innerHTML='<div class="banner warn"><em>🤷</em><div>Не понял запрос. Вот лучшие скидки сейчас — или попробуй другое название.</div></div>'+ssRows(top);
+    bindSs(box);
+  };
+  const ssRows=u=>'<div class="slist" style="margin:8px 0 0">'+u.map(x=>{
+    const d=x.d;
+    return '<button class="sitem" data-ss="'+d.id+'"><span class="si" style="background:linear-gradient(145deg,'+(CATG[d.cat]||CATG[17])+')">'+(d.img?'<img src="'+esc(d.img)+'" alt="" style="width:100%;height:100%;object-fit:contain;background:#fff;border-radius:inherit" onerror="this.remove()">':d.emo)+'</span>'+
+     '<span class="sv"><b>'+esc(d.name)+'</b><small>от '+rub(d.price)+' · −'+d.pct+'% · в '+x.n+' магаз.</small></span><span class="sk2">🔍</span></button>'}).join('')+'</div>';
+  const bindSs=scope=>$$('[data-ss]',scope).forEach(b=>b.onclick=()=>{
+    const d=S.deals.find(x=>x.id===b.dataset.ss);if(!d)return;
+    closeSheet();scanSheet(d)});
+  q.oninput=()=>{clearTimeout(t);t=setTimeout(run,220)};
+  $('#ssCam').onclick=cameraScanSheet;
+  $('#ssQr').onclick=()=>{
+    try{
+      if(TG&&TG.requestScanQrPopup){TG.requestScanQrPopup({text:'Наведи на QR-код товара'},data=>{
+        if(!data)return;
+        const code=extractCode(String(data))||String(data).trim();
+        handleScanCode(code);});
+        return}
+    }catch(e){}
+    toast('QR-сканер Telegram недоступен. Используй камеру или введи код вручную.',{icon:'ℹ️',ms:4000});
+  };
+  if(prefill)run();
+  Snd.play('tick');
+}
+let __camStream=null;
+function stopCam(){if(__camStream){__camStream.getTracks().forEach(t=>t.stop());__camStream=null}}
+async function cameraScanSheet(){
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
+    toast('Камера недоступна в этом браузере. Введи штрихкод вручную.',{kind:'bad',icon:'📷',ms:4500});return;
+  }
+  const hasBD='BarcodeDetector' in window;
+  openSheet('<h3>📷 Сканер штрихкода</h3><p class="sub">Наведи камеру на штрихкод товара (EAN-13). Товар найдётся в ближайших магазинах твоего радиуса.</p>'+
+   '<div style="position:relative;border-radius:16px;overflow:hidden;background:#000">'+
+   '<video id="camv" autoplay playsinline muted style="width:100%;display:block;min-height:220px;object-fit:cover"></video>'+
+   '<div style="position:absolute;left:10%;right:10%;top:50%;height:2px;background:var(--lime);box-shadow:0 0 12px var(--lime)"></div></div>'+
+   (hasBD?'':'<div class="banner warn" style="margin-top:10px"><em>⚠️</em><div>Этот браузер не умеет распознавать штрихкоды. Откроется камера, но код придётся ввести вручную.</div></div>')+
+   '<div class="search" style="margin:10px 0 0"><span>▮▮</span><input id="camManual" placeholder="Или введи штрихкод вручную…" inputmode="numeric" autocomplete="off"></div>'+
+   '<div class="row" style="margin-top:12px"><button class="btn gh" data-close>Закрыть</button><button class="btn pri" id="camOk">Найти по коду</button></div>');
+  const manual=$('#camManual');
+  $('#camOk').onclick=()=>{const v=(manual.value||'').trim();if(/^\d{6,}$/.test(v)){stopCam();handleScanCode(v)}else{Snd.play('err');toast('Введи цифры штрихкода (6+ цифр)',{kind:'bad',icon:'▮▮'})}};
+  try{
+    __camStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});
+    const v=$('#camv');if(v){v.srcObject=__camStream;await v.play().catch(()=>{})}
+    if(hasBD){
+      const bd=new window.BarcodeDetector({formats:['ean_13','ean_8','code_128','upc_a','upc_e','qr_code']});
+      const tick=async()=>{
+        if(!__camStream||!sheetOpen)return;
+        const vid=$('#camv');
+        if(vid&&vid.readyState>=2){
+          try{const codes=await bd.detect(vid);
+            if(codes&&codes.length){const val=String(codes[0].rawValue||'').trim();
+              if(val){stopCam();Snd.play('coin');hapN('success');handleScanCode(val);return}}}catch(e){}
+        }
+        setTimeout(tick,250);
+      };
+      setTimeout(tick,400);
+    }
+  }catch(e){
+    stopCam();
+    const w=$('#camv');if(w)w.outerHTML='<div class="banner err" style="margin:0"><em>🚫</em><div><b>Камера не открылась.</b><br>Telegram на этом устройстве может запрещать камеру мини-аппам. Введи штрихкод вручную ниже или используй QR-сканер Telegram.</div></div>';
+  }
+}
 function reportSheet(d,s){
   openSheet('<h3>⚠️ Неверная цена</h3><p class="sub">'+esc(d.name)+' · '+esc(s.address)+'</p>'+
    '<textarea id="et" placeholder="Что не так? Например: на полке 129 ₽, а в приложении 89 ₽"></textarea>'+
@@ -895,7 +1061,7 @@ function openSheet(html){
   $$('[data-close]',s).forEach(b=>b.onclick=()=>{closeSheet();Snd.play('tap')});
   try{TG&&TG.BackButton&&TG.BackButton.show()}catch(e){}
 }
-function closeSheet(){$('#sheet').classList.remove('on');sheetOpen=false;
+function closeSheet(){$('#sheet').classList.remove('on');sheetOpen=false;stopCam();
   if(!drawerOpen){$('#scrim').classList.remove('on');try{TG&&TG.BackButton&&TG.BackButton.hide()}catch(e){}}}
 function thrSheet(){
   openSheet('<h3>🎚 Порог скидки</h3><p class="sub">Один порог на все разделы. Минимум 40%.</p>'+
