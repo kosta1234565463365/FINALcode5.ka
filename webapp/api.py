@@ -301,12 +301,15 @@ def cats_of(u: sqlite3.Row) -> list:
 def build_deals(c: sqlite3.Connection, sids: list[str], limit: int) -> list[dict]:
     if not sids:
         return []
+    has_badges = any(r[1] == "badges" for r in c.execute("PRAGMA table_info(products)"))
+    badges_col = "pr.badges" if has_badges else "'' AS badges"
     ph = ",".join("?" * len(sids))
     rows = c.execute(f"""
         WITH last AS (SELECT store_id, plu, MAX(ts) mts FROM prices
                       WHERE store_id IN ({ph}) GROUP BY store_id, plu)
         SELECT p.store_id, p.plu, p.regular, p.price, p.discount_pct, p.stock,
                p.promo_type, p.ts, pr.name, pr.category_name, pr.img_url,
+               {badges_col},
                COALESCE(p.stock_suspect,0) susp_stock
         FROM prices p
         JOIN last l ON l.store_id=p.store_id AND l.plu=p.plu AND l.mts=p.ts
@@ -360,6 +363,12 @@ def build_deals(c: sqlite3.Connection, sids: list[str], limit: int) -> list[dict
             step = len(h) / HIST_POINTS
             h = [h[int(j * step)] for j in range(HIST_POINTS - 1)] + [h[-1]]
         stock = r["stock"]
+        try:
+            badges = json.loads(r["badges"]) if r["badges"] else []
+            if not isinstance(badges, list):
+                badges = []
+        except Exception:
+            badges = []
         out.append({
             "id": f"d{i}", "store": r["store_id"], "plu": str(r["plu"]),
             "name": name, "cat": cat, "emo": product_emo(name, cat),
@@ -371,6 +380,8 @@ def build_deals(c: sqlite3.Connection, sids: list[str], limit: int) -> list[dict
             "susp": bool(b > 0 and reg > b * 1.03),
             "fresh": days < 7,
             "card": (r["promo_type"] or "") == "card",
+            "promo": (r["promo_type"] or "") == "promo",
+            "badges": [str(x)[:24] for x in badges[:4]],
             "end": (int(r["ts"]) + 7 * DAY) * 1000,
             "ts": int(r["ts"]) * 1000,
             "hist": h, "unit": "кг" if is_weight(name) else "шт",

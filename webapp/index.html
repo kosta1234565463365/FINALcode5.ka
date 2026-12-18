@@ -148,6 +148,9 @@ nav{flex:0 0 auto;z-index:30;display:flex;padding:6px 6px calc(env(safe-area-ins
 .dot.x5{background:var(--x5);box-shadow:0 0 7px var(--x5)}
 .dot.mg{background:var(--mg);box-shadow:0 0 7px var(--mg)}
 .daddr{font-size:11px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mgacts{display:flex;gap:6px;margin-top:8px}
+.mact{padding:5px 9px;border-radius:9px;background:var(--ink-600);border:1px solid var(--line2);font-size:10.5px;font-weight:800;color:var(--dim)}
+.mact:active{transform:scale(.95);background:var(--ink-500)}
 .badge{position:absolute;top:9px;right:9px;min-width:48px;padding:5px 8px;border-radius:11px;text-align:center;font-family:Unbounded,sans-serif;font-weight:800;font-size:14px;letter-spacing:-.5px;line-height:1}
 .badge small{display:block;font-family:Manrope;font-size:8px;font-weight:800;letter-spacing:.6px;opacity:.72;margin-top:2px}
 .b90{background:linear-gradient(140deg,#FFF0F3,var(--crimson));color:#2B0009;animation:hot 1.9s ease-in-out infinite}
@@ -162,6 +165,7 @@ nav{flex:0 0 auto;z-index:30;display:flex;padding:6px 6px calc(env(safe-area-ins
 .tag.bad{background:rgba(255,45,85,.15);color:var(--crimson)}
 .tag.info{background:rgba(53,224,240,.15);color:var(--cyan)}
 .tag.card{background:rgba(155,107,255,.18);color:#C4A6FF}
+.tag.promo{background:rgba(255,61,158,.16);color:var(--magenta)}
 .tag.low{background:rgba(255,122,61,.16);color:#FFA36B}
 .pick{position:absolute;left:9px;top:9px;width:22px;height:22px;border-radius:7px;border:2px solid var(--line2);background:rgba(13,7,18,.7);display:grid;place-items:center;font-size:12px;color:transparent;z-index:2}
 .deal.sel .pick{background:var(--lime);border-color:var(--lime);color:var(--limeInk)}
@@ -577,7 +581,14 @@ function spark(h,w,ht,big){
     '<polyline points="'+pts+'" fill="none" stroke="'+(last.p<mn+sp*.2?'#B8FF3C':'#35E0F0')+'" stroke-width="'+(big?2.4:1.8)+'" stroke-linejoin="round"/>'+
     '<circle cx="'+X(h.length-1).toFixed(1)+'" cy="'+Y(last.p).toFixed(1)+'" r="'+(big?4:2.6)+'" fill="#B8FF3C" stroke="#0D0712" stroke-width="1.6"/></svg>';
 }
-const thumb=(d,c)=>'<div class="thumb '+(c||'')+'" style="background:linear-gradient(145deg,'+(CATG[d.cat]||CATG[17])+')"><span>'+(d.emo||(CATS[d.cat]||['🛒'])[0])+'</span></div>';
+const thumb=(d,c)=>{
+  const cat=d.cat||0,emo=d.emo||(CATS[cat]||['🛒'])[0];
+  if(d.img)return '<div class="thumb '+(c||'')+'" data-cat="'+cat+'" data-emo="'+esc(emo)+'" style="background:#fff"><img src="'+esc(d.img)+'" alt="" loading="lazy" style="width:100%;height:100%;object-fit:contain" onerror="__thumbFail(this)"></div>';
+  return '<div class="thumb '+(c||'')+'" style="background:linear-gradient(145deg,'+(CATG[cat]||CATG[17])+')"><span>'+emo+'</span></div>';
+};
+window.__thumbFail=img=>{const p=img.parentNode;if(!p)return;
+  p.style.background='linear-gradient(145deg,'+(CATG[+p.dataset.cat]||CATG[17])+')';
+  p.innerHTML='<span>'+esc(p.dataset.emo||'🛒')+'</span>'};
 const skeletons=n=>Array.from({length:n},()=>'<div class="sk"></div>').join('');
 function netBanner(){
   if(S.net==='error')return '<div class="banner err"><em>📡</em><div><b>Нет связи с сервером.</b><br>'+esc(S.err||'Показаны последние данные.')+
@@ -631,6 +642,8 @@ function dealCard(d,i){
   const v=verdict(d),tags=[];
   tags.push(v.k==='ok'?'<span class="tag ok">честная</span>':v.k==='warn'?'<span class="tag warn">проверяется</span>':'<span class="tag bad">наценка</span>');
   if(d.card)tags.push('<span class="tag card">по карте</span>');
+  if(d.promo)tags.push('<span class="tag promo">🎁 акция</span>');
+  (d.badges||[]).slice(0,2).forEach(b=>tags.push('<span class="tag promo">'+esc(b)+'</span>'));
   if(d.stockSuspect)tags.push('<span class="tag warn">остаток уточняется</span>');
   else if(d.stock===0)tags.push('<span class="tag bad">нет в наличии</span>');
   else if(d.stock<=3)tags.push('<span class="tag low">осталось '+d.stock+'</span>');
@@ -640,7 +653,9 @@ function dealCard(d,i){
     '<div class="dprice"><b>'+rub(d.price)+'</b><s>'+rub(d.regular)+'</s></div>'+
     '<div class="tags">'+tags.join('')+'</div>'+
     '<div class="dmeta"><span class="dot '+s.chain+'"></span>'+CH[s.chain].n+' · '+distTxt(kmTo(s))+' · '+left(d.end)+'</div>'+
-    '<div class="daddr">'+esc(s.address)+'</div></div>'+
+    '<div class="daddr">'+esc(s.address)+'</div>'+
+    (s.chain==='mg'?'<div class="mgacts"><span class="mact" data-stock="'+d.id+'">📦 Остаток: '+(d.stockSuspect?'?':d.stock)+'</span><span class="mact" data-bar="'+esc(d.plu)+'">▮▮ Штрихкод</span></div>':'')+
+    '</div>'+
     '<span class="badge '+heat(d.pct)+'">−'+d.pct+'%<small>выгода</small></span></button>';
 }
 function emptyDeals(){
@@ -665,6 +680,9 @@ function wireDeals(all){
       const bb=$('.bulkbar b',p);if(bb)bb.textContent=S.bulk.size+' выбрано';
       const br=$('#bRadar',p);if(br)br.disabled=!S.bulk.size;Snd.play('tick');hap();return}
     openDeal(id)});
+  $$('[data-stock]',p).forEach(el=>el.onclick=e=>{e.stopPropagation();
+    const d=S.deals.find(x=>x.id===el.dataset.stock);if(d)stockSheet(d)});
+  $$('[data-bar]',p).forEach(el=>el.onclick=e=>{e.stopPropagation();barcodeSheet(el.dataset.bar)});
   const bR=$('#bRadar',p);
   if(bR)bR.onclick=async()=>{
     const items=[...S.bulk].map(id=>S.deals.find(x=>x.id===id)).filter(Boolean);
@@ -725,7 +743,9 @@ function openDeal(id){
   $('#dBody').innerHTML=
    '<div class="hero">'+thumb(d)+'<div style="flex:1;min-width:0"><div class="big">'+rub(d.price)+'</div><s>'+rub(d.regular)+'</s>'+
      '<div class="tags" style="margin-top:8px"><span class="badge '+heat(d.pct)+'" style="position:static;display:inline-block">−'+d.pct+'%</span>'+
-     (d.card?'<span class="tag card">нужна карта</span>':'')+(d.unit==='кг'?'<span class="tag info">на развес</span>':'')+'</div></div></div>'+
+     (d.card?'<span class="tag card">нужна карта</span>':'')+(d.promo?'<span class="tag promo">🎁 акция</span>':'')+
+     (d.badges||[]).slice(0,3).map(b=>'<span class="tag promo">'+esc(b)+'</span>').join('')+
+     (d.unit==='кг'?'<span class="tag info">на развес</span>':'')+'</div></div></div>'+
    '<div class="verdict '+v.k+'"><b>'+v.t+'</b><p>'+esc(v.p)+'</p></div>'+
    '<div class="hist"><div class="hh"><span>История цены · '+d.days+' дн</span><span>'+rub(d.baseline)+' базовая</span></div>'+
      spark(hs,320,76,true)+
@@ -796,6 +816,59 @@ function scanPickSheet(){
     $$('[data-scan]',box).forEach(b=>b.onclick=()=>{
       const d=S.deals.find(x=>x.id===b.dataset.scan);if(!d)return;closeSheet();scanSheet(d)});
   },200)};
+}
+function stockSheet(d){
+  const s=storeById(d.store);if(!s)return;
+  const st=d.stockSuspect?'уточняется':d.stock===0?'нет в наличии':d.stock+' '+d.unit;
+  const col=d.stockSuspect?'var(--amber)':d.stock===0?'var(--crimson)':d.stock<=3?'var(--amber)':'var(--ok)';
+  openSheet('<h3>📦 Остаток в магазине</h3><p class="sub">'+esc(d.name)+'<br>'+CH[s.chain].n+' · '+esc(s.address)+'</p>'+
+   '<div class="card" style="text-align:center;padding:20px"><b style="font-family:Unbounded;font-size:26px;color:'+col+'">'+st+'</b>'+
+   '<p class="hint" style="margin:8px 0 0">Данные сборщика на '+ago(d.ts)+'. Остаток меняется в течение дня.</p></div>'+
+   '<div class="row" style="margin-top:12px"><button class="btn gh" data-close>Закрыть</button><button class="btn cy" id="stRef">🔄 Проверить сейчас</button></div>');
+  $('#stRef').onclick=async()=>{
+    if(!Net.live){toast('Доступно только в Telegram',{icon:'ℹ️'});return}
+    try{await Net.req('/api/refresh',{method:'POST',body:JSON.stringify({plu:d.plu,store:d.store})});
+      Snd.play('add');toast('Запрос отправлен. Ответ придёт в чат через ~15 сек.',{kind:'ok',icon:'🔄',ms:4500});closeSheet()}
+    catch(e){Snd.play('err');toast(e.message,{kind:'bad',icon:'⚠️',ms:4500})}};
+  Snd.play('tick');
+}
+function ean13(canvas,code){
+  if(!/^\d{13}$/.test(code))return false;
+  const L=['0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011'];
+  const G=['0100111','0110011','0011011','0100001','0011101','0111001','0000101','0010001','0001001','0010111'];
+  const R=['1110010','1100110','1101100','1000010','1011100','1001110','1010000','1000100','1001000','1110100'];
+  const P=['LLLLLL','LLGLGG','LLGGLG','LLGGGL','LGLLGG','LGGLLG','LGGGLL','LGLGLG','LGLGGL','LGGLGL'];
+  const bits='101'+code.slice(1,7).split('').map((d,i)=>P[+code[0]][i]==='L'?L[+d]:G[+d]).join('')+'01010'+code.slice(7).split('').map(d=>R[+d]).join('')+'101';
+  const ctx=canvas.getContext('2d'),w=2,h=64,q=10;
+  canvas.width=(bits.length+2*q)*w;canvas.height=h+20;
+  ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.fillStyle='#000';
+  for(let i=0;i<bits.length;i++)if(bits[i]==='1')ctx.fillRect((q+i)*w,4,w,h);
+  ctx.font='12px monospace';ctx.textAlign='center';
+  ctx.fillText(code[0],(q-4)*w,h+16);
+  ctx.fillText(code.slice(1,7),(q+24)*w,h+16);
+  ctx.fillText(code.slice(7),(q+70)*w,h+16);
+  return true;
+}
+function barcodeSheet(plu){
+  const rows=S.deals.filter(d=>d.plu===plu).sort((a,b)=>a.price-b.price);
+  const name=rows.length?rows[0].name:'Товар '+plu;
+  openSheet('<h3>▮▮ Штрихкод товара</h3><p class="sub">'+esc(name)+'</p>'+
+   '<div class="card" style="text-align:center;padding:16px;background:#fff">'+
+   '<canvas id="bcv" style="max-width:100%;height:auto"></canvas>'+
+   '<div style="font-family:ui-monospace,monospace;font-size:18px;font-weight:700;color:#111;margin-top:6px;letter-spacing:2px">'+esc(plu)+'</div></div>'+
+   '<div class="row" style="margin-top:10px"><button class="btn gh" id="bcCopy">📋 Копировать код</button></div>'+
+   (rows.length?'<div class="sec"><h2>Где есть · '+rows.length+'</h2><span class="ln"></span></div><div class="slist" style="margin:0">'+rows.map(d=>{
+     const s=storeById(d.store);if(!s)return'';
+     return '<button class="sitem" data-bcd="'+d.id+'"><span class="si" style="background:'+CH[s.chain].g+';color:#0B0510">'+CH[s.chain].s+'</span>'+
+      '<span class="sv"><b>'+esc(s.address)+'</b><small>'+CH[s.chain].n+' · '+distTxt(kmTo(s))+' · ост '+(d.stockSuspect?'?':d.stock)+'</small></span>'+
+      '<span class="sk2" style="color:var(--lime)">'+rub(d.price)+'</span></button>'}).join('')+'</div>'
+    :'<p class="hint">В загруженных скидках этого товара нет. Попробуй поиск по названию.</p>')+
+   '<div class="row" style="margin-top:12px"><button class="btn gh" data-close>Закрыть</button></div>');
+  const cv=$('#bcv');if(cv&&!ean13(cv,plu)){cv.outerHTML='<div style="font-size:13px;color:#333;padding:10px 0">Код не EAN-13 — показан номером выше.</div>'}
+  $('#bcCopy').onclick=async()=>{try{await navigator.clipboard.writeText(plu);Snd.play('add');toast('Код скопирован',{kind:'ok',icon:'📋'})}catch(e){toast('Скопируй вручную: '+plu,{icon:'📋',ms:4000})}};
+  $$('[data-bcd]').forEach(b=>b.onclick=()=>{closeSheet();openDeal(b.dataset.bcd)});
+  Snd.play('tick');
 }
 function reportSheet(d,s){
   openSheet('<h3>⚠️ Неверная цена</h3><p class="sub">'+esc(d.name)+' · '+esc(s.address)+'</p>'+
