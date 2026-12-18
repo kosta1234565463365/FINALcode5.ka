@@ -9,7 +9,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Unbounded:wght@600;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <link rel="stylesheet" href="vendor/leaflet.css">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="vendor/leaflet.js" defer></script>
+<script src="vendor/leaflet.js"></script>
 <style>
 :root{
   --ink-900:#0D0712;--ink-850:#130A1A;--ink-800:#1A0F23;--ink-700:#241531;--ink-600:#301C40;--ink-500:#412654;
@@ -344,7 +344,7 @@ textarea:focus{border-color:var(--cyan)}
   <main>
     <section class="pane act" id="p-deals"></section>
     <section class="pane" id="p-map"></section>
-    <section class="pane" id="p-radar"></section>
+    <section class="pane" id="p-dmap"></section>
     <section class="pane" id="p-hist"></section>
     <section class="pane" id="p-set"></section>
     <section class="pane" id="p-me"></section>
@@ -352,7 +352,7 @@ textarea:focus{border-color:var(--cyan)}
   <nav>
     <button class="tab act" data-tab="deals"><em>🔥</em><b>Скидки</b><span class="bdg" id="bDeals" hidden>0</span></button>
     <button class="tab" data-tab="map"><em>🗺</em><b>Карта</b></button>
-    <button class="tab" data-tab="radar"><em>🎯</em><b>Радар</b><span class="bdg" id="bRadar" hidden>0</span></button>
+    <button class="tab" data-tab="dmap"><em>📍</em><b>На карте</b></button>
     <button class="tab" data-tab="hist"><em>🕘</em><b>История</b></button>
     <button class="tab" data-tab="set"><em>⚙️</em><b>Настройки</b></button>
     <button class="tab" data-tab="me"><em>👤</em><b>Профиль</b></button>
@@ -431,6 +431,7 @@ try{const o=JSON.parse(localStorage.getItem(KEY)||'{}');
   if(o.f)S.f={...S.f,...o.f};if(o.map)S.map={...S.map,...o.map};
   if(o.tab)S.tab=o.tab;if(typeof o.sound==='boolean')S.sound=o.sound;
   if(o.minPct)S.minPct=clamp(o.minPct,40,99)}catch(e){}
+if(!['deals','map','dmap','hist','set','me'].includes(S.tab))S.tab='deals';
 Snd.on=S.sound;
 function save(){try{localStorage.setItem(KEY,JSON.stringify({f:S.f,map:S.map,tab:S.tab,sound:S.sound,minPct:S.minPct}))}catch(e){}}
 
@@ -611,7 +612,7 @@ function paintHeader(){
   $('#cntVal').textContent=S.loading?'…':visibleDeals().length;
   const hot=S.deals.filter(d=>S.sel.has(d.store)&&d.pct>=90&&d.stock>0).length;
   const b=$('#bDeals');b.hidden=!hot;b.textContent=hot>99?'99+':hot;
-  const on=S.radar.filter(r=>r.on).length,br=$('#bRadar');br.hidden=!on;br.textContent=on;
+  const on=S.radar.filter(r=>r.on).length,br=$('#bRadar');if(br){br.hidden=!on;br.textContent=on}
   $('#sndBtn').className='ib '+(Snd.on?'on':'off');$('#sndBtn').textContent=Snd.on?'🔊':'🔇';
   const p=$('#modePill');
   p.className='pill '+(S.net==='live'?'live':S.net==='error'?'err':'demo');
@@ -635,7 +636,7 @@ function renderDeals(){
   '<div class="sec"><h2>'+all.length+' предложений</h2><span class="ln"></span><span class="muted" style="font-size:11px">от '+S.minPct+'%</span></div>'+
   (list.length?'<div class="deals">'+list.map(dealCard).join('')+'</div>':emptyDeals())+
   (all.length>S.page?'<button class="btn gh bl" id="more" style="margin-top:12px">Показать ещё '+Math.min(20,all.length-S.page)+'</button>':'')+
-  (S.bulkMode?'<div class="bulkbar"><b>'+S.bulk.size+' выбрано</b><button class="btn sm cy" id="bRadar" '+(S.bulk.size?'':'disabled')+'>🎯 В радар</button>'+
+  (S.bulkMode?'<div class="bulkbar"><b>'+S.bulk.size+' выбрано</b><button class="btn sm cy" id="bRadarB" '+(S.bulk.size?'':'disabled')+'>🎯 В радар</button>'+
     '<button class="btn sm gh" id="bAll">Все</button><button class="btn sm gh" id="bNone">Снять</button></div>':'')+
   '<p class="hint">Порог '+S.minPct+'% меняется в шапке из любого раздела. Антифейк проверяет каждую скидку по истории цены.</p>';
   wireDeals(all);
@@ -655,7 +656,7 @@ function dealCard(d,i){
     '<div class="dbody"><div class="dname">'+esc(d.name)+'</div>'+
     '<div class="dprice"><b>'+rub(d.price)+'</b><s>'+rub(d.regular)+'</s></div>'+
     '<div class="tags">'+tags.join('')+'</div>'+
-    '<div class="dmeta"><span class="dot '+s.chain+'"></span>'+CH[s.chain].n+' · '+distTxt(kmTo(s))+' · '+left(d.end)+'</div>'+
+    '<div class="dmeta"><span class="dot '+s.chain+'"></span>'+CH[s.chain].n+' · '+distTxt(kmTo(s))+' · '+left(d.end)+' · 📦 '+(d.stockSuspect?'остаток уточняется':d.stock===0?'нет в наличии':d.stock+' '+d.unit)+'</div>'+
     '<div class="daddr">'+esc(s.address)+'</div>'+
     (s.chain==='mg'?'<div class="mgacts"><span class="mact" data-stock="'+d.id+'">📦 Остаток: '+(d.stockSuspect?'?':d.stock)+'</span><span class="mact" data-bar="'+esc(d.plu)+'">▮▮ Штрихкод</span></div>':'')+
     '</div>'+
@@ -682,12 +683,12 @@ function wireDeals(all){
     const id=b.dataset.deal;
     if(S.bulkMode){S.bulk.has(id)?S.bulk.delete(id):S.bulk.add(id);b.classList.toggle('sel',S.bulk.has(id));
       const bb=$('.bulkbar b',p);if(bb)bb.textContent=S.bulk.size+' выбрано';
-      const br=$('#bRadar',p);if(br)br.disabled=!S.bulk.size;Snd.play('tick');hap();return}
+      const br=$('#bRadarB',p);if(br)br.disabled=!S.bulk.size;Snd.play('tick');hap();return}
     openDeal(id)});
   $$('[data-stock]',p).forEach(el=>el.onclick=e=>{e.stopPropagation();
     const d=S.deals.find(x=>x.id===el.dataset.stock);if(d)stockSheet(d)});
   $$('[data-bar]',p).forEach(el=>el.onclick=e=>{e.stopPropagation();barcodeSheet(el.dataset.bar)});
-  const bR=$('#bRadar',p);
+  const bR=$('#bRadarB',p);
   if(bR)bR.onclick=async()=>{
     const items=[...S.bulk].map(id=>S.deals.find(x=>x.id===id)).filter(Boolean);
     let add=0;
@@ -1129,6 +1130,7 @@ function renderMap(){
     .sort((a,b)=>kmTo(a)-kmTo(b));
   p.innerHTML=netBanner()+
    '<div class="mapwrap"><div id="map"></div><div class="mapover">'+
+     '<span class="mtag">🏙 '+esc(currentCity()||'город не определён')+'</span>'+
      '<span class="mtag">🏪 <b>'+S.sel.size+'</b> / '+u.maxStores+'</span>'+
      '<span class="mtag">📍 '+(u.radius?u.radius+' км':'без границ')+' · '+near.length+' точек</span></div></div>'+
    '<div class="sec"><h2>Управление картой</h2><span class="ln"></span>'+
@@ -1279,7 +1281,73 @@ function initMap(dealCnt){
   setTimeout(()=>{try{mapObj.invalidateSize()}catch(e){}},240);
 }
 window.__tg=id=>{toggleStore(id);if(mapObj&&markers[id])markers[id].closePopup()};
-window.__sd=id=>{if(mapObj&&markers[id])markers[id].closePopup();storeDealsSheet(id)};
+window.__sd=id=>{if(mapObj&&markers[id])markers[id].closePopup();
+  if(dmObj&&dmMarkers[id])dmMarkers[id].closePopup();storeDealsSheet(id)};
+function currentCity(){
+  const g=S.user.geo;if(!g||!S.stores.length)return'';
+  let best=null,bd=1e9;
+  for(const s of S.stores){const d=hav(g.lon,g.lat,s.lon,s.lat);if(d<bd){bd=d;best=s}}
+  return best&&best.city?best.city:'';
+}
+/* ═══ Скидки на карте (отдельный раздел) ═══ */
+let dmObj=null,dmLayer=null,dmMarkers={};
+function renderDMap(){
+  const p=$('#p-dmap');
+  if(S.loading){p.innerHTML=skeletons(4);return}
+  const deals=visibleDeals();
+  const byStore={};deals.forEach(d=>{(byStore[d.store]=byStore[d.store]||[]).push(d)});
+  const sids=Object.keys(byStore);
+  p.innerHTML=netBanner()+
+   '<div class="mapwrap"><div id="dmap"></div><div class="mapover">'+
+     '<span class="mtag">🏙 '+esc(currentCity()||'город не определён')+'</span>'+
+     '<span class="mtag">🔥 '+deals.length+' скидок · '+sids.length+' магазинов</span></div></div>'+
+   '<div class="sec"><h2>Скидки на карте</h2><span class="ln"></span><button class="btn sm gh" id="dmFit">🎯 Всё в экран</button></div>'+
+   '<p class="hint" style="margin:0 0 10px">Маркер — магазин, цифра — лучшая скидка. Тап по маркеру: топ скидок и кнопка «Все скидки магазина». Выбор магазинов — на вкладке «Карта».</p>'+
+   (deals.length?'<div class="deals">'+deals.slice(0,10).map(dealCard).join('')+'</div>'
+    :'<div class="empty"><em>🗺</em><b>Нет скидок под порог '+S.minPct+'%</b>Снизь порог кнопкой 🎚 в шапке или добавь магазины на вкладке «Карта».</div>');
+  $$('[data-deal]',p).forEach(b=>b.onclick=()=>openDeal(b.dataset.deal));
+  $$('[data-stock]',p).forEach(el=>el.onclick=e=>{e.stopPropagation();
+    const d=S.deals.find(x=>x.id===el.dataset.stock);if(d)stockSheet(d)});
+  $$('[data-bar]',p).forEach(el=>el.onclick=e=>{e.stopPropagation();barcodeSheet(el.dataset.bar)});
+  $('#dmFit',p).onclick=()=>{if(dmObj&&sids.length){
+    const b=L.latLngBounds(sids.map(id=>{const s=storeById(id);return[s.lat,s.lon]}));
+    dmObj.fitBounds(b.pad(.2));Snd.play('tick')}};
+  bindCommon(p);
+  initDMap(byStore);
+}
+function initDMap(byStore){
+  const host=$('#dmap');if(!host)return;
+  if(typeof L==='undefined'){host.innerHTML='<div class="mapfail"><div><div style="font-size:38px;margin-bottom:8px">🗺</div><b style="color:var(--dim)">Карта не загрузилась</b><br>Список скидок ниже работает полностью.</div></div>';return}
+  if(dmObj){try{dmObj.remove()}catch(e){}dmObj=null;dmMarkers={}}
+  const g=S.user.geo||{lat:55.752,lon:37.617};
+  dmObj=L.map(host,{zoomControl:true,preferCanvas:true,attributionControl:false}).setView([g.lat,g.lon],S.user.radius?13:11);
+  L.control.attribution({prefix:false}).addTo(dmObj);
+  L.tileLayer(TILES.scheme[0],{maxZoom:19,attribution:TILES.scheme[1],subdomains:'abcd'}).addTo(dmObj);
+  if(S.user.radius)L.circle([g.lat,g.lon],{radius:S.user.radius*1000,color:'#B8FF3C',weight:2,opacity:.85,
+    fillColor:'#B8FF3C',fillOpacity:.07,dashArray:'6 7'}).addTo(dmObj);
+  dmLayer=L.layerGroup().addTo(dmObj);
+  const refresh=()=>{
+    if(!dmObj||!dmLayer)return;
+    dmLayer.clearLayers();dmMarkers={};
+    const b=dmObj.getBounds().pad(.25);let added=0;
+    for(const sid in byStore){
+      if(added>=400)break;
+      const s=storeById(sid);if(!s||!b.contains([s.lat,s.lon]))continue;
+      const list=byStore[sid].slice().sort((a,c)=>c.pct-a.pct);
+      const top=list[0];
+      const mk=L.marker([s.lat,s.lon],{icon:L.divIcon({className:'',
+        html:'<div class="mk '+s.chain+' sel"><i style="font-size:9px">'+top.pct+'%</i></div>',
+        iconSize:[30,30],iconAnchor:[15,28]})});
+      mk.bindPopup('<b>'+esc(s.address)+'</b><br>'+CH[s.chain].n+' · '+list.length+' скидок ≥'+S.minPct+'%<br>'+
+        list.slice(0,3).map(d=>'· '+esc(d.name)+' — <b>'+rub(d.price)+'</b> (−'+d.pct+'%)').join('<br>')+
+        '<button class="btn sm pri" style="margin-top:8px;width:100%" onclick="window.__sd(\''+esc(sid)+'\')">🛒 Все скидки магазина</button>');
+      mk.addTo(dmLayer);dmMarkers[sid]=mk;added++;
+    }
+  };
+  refresh();
+  let t;dmObj.on('moveend zoomend',()=>{clearTimeout(t);t=setTimeout(refresh,180)});
+  setTimeout(()=>{try{dmObj.invalidateSize()}catch(e){}},240);
+}
 function storeDealsSheet(id){
   const s=storeById(id);if(!s)return;
   const on=S.sel.has(s.id);
@@ -1317,6 +1385,7 @@ function storeDealsSheet(id){
 let drag=null;
 function renderRadar(){
   const p=$('#p-radar');
+  if(!p)return;
   if(S.loading){p.innerHTML=skeletons(4);return}
   const rows=S.radar.map(r=>({r,st:radarStats(r)}));
   const hits=rows.filter(x=>x.r.on&&x.st&&x.st.drop>=(x.r.pct||S.user.radarPct)).length;
@@ -1679,7 +1748,7 @@ function go(tab){
   renderCurrent();paintHeader();Snd.play('tap');hap();
 }
 function renderCurrent(){
-  const fn={deals:renderDeals,map:renderMap,radar:renderRadar,hist:renderHist,set:renderSet,me:renderMe}[S.tab]||renderDeals;
+  const fn={deals:renderDeals,map:renderMap,dmap:renderDMap,hist:renderHist,set:renderSet,me:renderMe}[S.tab]||renderDeals;
   fn();
 }
 function renderAll(){renderCurrent();paintHeader()}
