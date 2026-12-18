@@ -22,7 +22,7 @@ WEB = Path(__file__).resolve().parent
 DAY = 86400
 AUTH_TTL = 86400
 BOOT_STORES = 900
-BOOT_DEALS = 1800
+BOOT_DEALS = 900
 HIST_POINTS = 10
 RATE_WINDOW = 60
 RATE_MAX = 120
@@ -522,6 +522,22 @@ def bootstrap(ctx: dict = Depends(auth)):
                 "storesChangeAt": int(u["last_stores_change"] or 0) * 1000,
             },
         }
+    finally:
+        c.close()
+
+
+@app.get("/api/cities")
+def cities(ctx: dict = Depends(auth)):
+    c = conn()
+    try:
+        rows = c.execute("""SELECT CASE WHEN city LIKE 'Московская%' THEN 'Московская область' ELSE city END cty,
+                            COUNT(*) n, AVG(lat) lat, AVG(lon) lon
+                            FROM stores WHERE status IN ('active','expected','alarm')
+                            AND city IS NOT NULL AND city != ''
+                            GROUP BY cty ORDER BY n DESC LIMIT 60""").fetchall()
+        return {"ok": True, "cities": [
+            {"city": r["cty"], "n": r["n"], "lat": round(r["lat"], 5), "lon": round(r["lon"], 5)}
+            for r in rows]}
     finally:
         c.close()
 

@@ -6,10 +6,10 @@
 <title>Скидки рядом · Магнит и Пятёрочка</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Unbounded:wght@600;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Unbounded:wght@600;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+<link rel="stylesheet" href="vendor/leaflet.css">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="vendor/leaflet.js" defer></script>
 <style>
 :root{
   --ink-900:#0D0712;--ink-850:#130A1A;--ink-800:#1A0F23;--ink-700:#241531;--ink-600:#301C40;--ink-500:#412654;
@@ -900,6 +900,7 @@ function renderMap(){
      '<div class="crow"><label>Авто-выбор</label><span style="flex:1"></span><button class="sw '+(m.auto?'on':'')+'" id="ma" aria-label="Автовыбор"></button></div>'+
      '<div class="crow"><label>Замок центра</label><span style="flex:1"></span><button class="sw '+(m.lock?'on':'')+'" id="ml" aria-label="Замок центра"></button></div>'+
      '<div class="row" style="margin-top:2px"><button class="btn cy sm" id="geo">📍 Моё гео</button><button class="btn pri sm" id="addr">🏪 Всё в радиусе</button></div>'+
+     '<div class="row"><button class="btn gh sm bl" id="city">🏙 Выбрать город</button></div>'+
      '<div class="row"><button class="btn gh sm" id="fit">🎯 Показать все</button><button class="btn dg sm" id="clr">🗑 Очистить</button></div>'+
      '<p class="hint" style="margin:0">Тащи бирюзовую точку — центр радиуса. Тап по маркеру включает магазин. Снятие — не чаще 1 раза в 24 ч.</p></div>'+
    '<div class="sec"><h2>Точки рядом · '+near.length+'</h2><span class="ln"></span></div>'+
@@ -938,8 +939,33 @@ function wireMap(near){
   $('#fit',p).onclick=()=>{if(mapObj&&near.length){const b=L.latLngBounds(near.map(s=>[s.lat,s.lon]));
     if(S.user.geo)b.extend([S.user.geo.lat,S.user.geo.lon]);mapObj.fitBounds(b.pad(.2));Snd.play('tick')}};
   $('#geo',p).onclick=useGeo;
+  $('#city',p).onclick=citySheet;
   $$('[data-store]',p).forEach(b=>b.onclick=()=>toggleStore(b.dataset.store));
   bindCommon(p);
+}
+async function citySheet(){
+  let cities=S.cities;
+  if(!cities||!cities.length){
+    if(Net.live){try{const j=await Net.req('/api/cities',{timeout:10000});cities=j.cities||[]}catch(e){cities=[]}}
+    if(!cities||!cities.length)cities=[{city:'Москва',n:0,lat:55.752,lon:37.617},{city:'Московская область',n:0,lat:55.85,lon:37.65}];
+    S.cities=cities;
+  }
+  openSheet('<h3>🏙 Выбор города</h3><p class="sub">Выбери город — центр карты встанет по нему, геолокация не нужна. Потом можно уточнить центр бирюзовой точкой.</p>'+
+   '<div class="slist" style="margin:0">'+cities.map((c,i)=>
+    '<button class="sitem" data-city="'+i+'"><span class="si" style="background:linear-gradient(140deg,var(--violet),var(--cyan));color:#0B0510">🏙</span>'+
+    '<span class="sv"><b>'+esc(c.city)+'</b><small>'+(c.n?c.n+' магазинов':'центр карты')+'</small></span><span class="sk2">→</span></button>').join('')+'</div>'+
+   '<div class="row" style="margin-top:12px"><button class="btn gh" data-close>Закрыть</button></div>');
+  $$('[data-city]').forEach(b=>b.onclick=async()=>{
+    const c=S.cities[+b.dataset.city];if(!c)return;
+    closeSheet();
+    S.user.geo={lat:c.lat,lon:c.lon};
+    if(!S.user.radius)S.user.radius=10;
+    save();renderCurrent();paintHeader();Snd.play('coin');hapN('success');
+    toast('Город: '+c.city,{kind:'ok',icon:'🏙',ms:3000});
+    await sync('/api/prefs',{lat:c.lat,lon:c.lon});
+    await reload();
+  });
+  Snd.play('tick');
 }
 async function autoPick(){
   const room=S.user.maxStores-S.sel.size;if(room<=0)return;
