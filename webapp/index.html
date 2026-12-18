@@ -177,7 +177,7 @@ nav{flex:0 0 auto;z-index:30;display:flex;padding:6px 6px calc(env(safe-area-ins
 .sk{border-radius:var(--rl);height:98px;margin-bottom:10px;background:linear-gradient(100deg,var(--ink-800) 30%,var(--ink-600) 50%,var(--ink-800) 70%);background-size:220% 100%;animation:shim 1.3s linear infinite;border:1px solid var(--line)}
 @keyframes shim{to{background-position:-220% 0}}
 .mapwrap{position:relative;border-radius:var(--rl);overflow:hidden;border:1px solid var(--line2);height:300px;background:var(--ink-800)}
-#map{position:absolute;inset:0}
+#map,#dmap{position:absolute;inset:0}
 .leaflet-container{background:#150D1E;font-family:Manrope,sans-serif}
 .leaflet-control-attribution{background:rgba(13,7,18,.82)!important;color:var(--mute)!important;font-size:9px!important}
 .leaflet-control-attribution a{color:var(--dim)!important}
@@ -1330,7 +1330,7 @@ function initMap(dealCnt){
     Snd.play('tick');hap();if(S.map.auto)await autoPick();renderMap();paintHeader();
     await sync('/api/prefs',{lat:ll.lat,lon:ll.lng})});
   mapDealCnt=dealCnt||{};
-  mapFilterKey=S.map.chain+'|'+S.map.status+'|'+(S.map.onlySel?1:0);
+  mapFilterKey=mapStateKey();
   mkLayer=L.layerGroup().addTo(mapObj);
   refreshMapMarkers();
   let mt;mapObj.on('moveend zoomend',()=>{clearTimeout(mt);mt=setTimeout(refreshMapMarkers,250)});
@@ -1343,6 +1343,7 @@ function refreshMapMarkers(){
   let added=0;
   for(const s of S.stores){
     if(added>=250)break;
+    if(!inRadius(s))continue;
     if(!b.contains([s.lat,s.lon]))continue;
     const on=S.sel.has(s.id);
     if(S.map.onlySel&&!on)continue;
@@ -1355,8 +1356,7 @@ function refreshMapMarkers(){
       const n=mapDealCnt[s.id]||0;
       return '<b>'+esc(s.address)+'</b><br><span style="color:'+CH[s.chain].c+'">'+CH[s.chain].n+'</span> · '+(ST[s.type]||s.type)+'<br>'+
       distTxt(kmTo(s))+' · '+n+' скидок ≥'+S.minPct+'%<br>'+
-      '<button class="btn sm pri" style="margin-top:8px;width:100%" onclick="window.__sd(\''+esc(s.id)+'\')">🛒 Показать все скидки</button>'+
-      '<button class="btn sm '+(onNow?'dg':'gh')+'" style="margin-top:6px;width:100%" onclick="window.__tg(\''+esc(s.id)+'\')">'+(onNow?'➖ Убрать из моих':'➕ В мои')+'</button>'});
+      '<button class="btn sm '+(onNow?'dg':'gh')+'" style="margin-top:8px;width:100%" onclick="window.__tg(\''+esc(s.id)+'\')">'+(onNow?'➖ Убрать из моих':'➕ В мои')+'</button>'});
     mk.addTo(mkLayer);markers[s.id]=mk;added++;
   }
 }
@@ -1371,6 +1371,10 @@ function paintMarkerSel(){
     el.firstChild.className='mk '+s.chain+' '+(on?'sel':'')+' '+(dim?'dim':'');
   }
 }
+function mapStateKey(){
+  const g=S.user.geo||{lat:55.752,lon:37.617};
+  return S.map.chain+'|'+S.map.status+'|'+(S.map.onlySel?1:0)+'|'+(S.user.radius||0)+'|'+g.lat.toFixed(5)+','+g.lon.toFixed(5);
+}
 function syncMap(dealCnt){
   mapDealCnt=dealCnt||{};
   const g=S.user.geo||{lat:55.752,lon:37.617};
@@ -1379,7 +1383,7 @@ function syncMap(dealCnt){
     if(Math.abs(ll.lat-g.lat)>1e-9||Math.abs(ll.lng-g.lon)>1e-9){
       meMk.setLatLng([g.lat,g.lon]);mapObj.setView([g.lat,g.lon],mapObj.getZoom());
     }}
-  const fk=S.map.chain+'|'+S.map.status+'|'+(S.map.onlySel?1:0);
+  const fk=mapStateKey();
   if(fk!==mapFilterKey){mapFilterKey=fk;refreshMapMarkers()}
   else paintMarkerSel();
   setTimeout(()=>{try{mapObj.invalidateSize()}catch(e){}},60);
@@ -1394,10 +1398,12 @@ function currentCity(){
   return best&&best.city?best.city:'';
 }
 /* ═══ Скидки на карте (отдельный раздел) ═══ */
-let dmObj=null,dmLayer=null,dmMarkers={};
+let dmObj=null,dmLayer=null,dmMarkers={},dmCircle=null,dmByStore={};
 function renderDMap(){
   const p=$('#p-dmap');
   if(S.loading){p.innerHTML=skeletons(4);return}
+  const keepWrap=(dmObj&&dmObj.getContainer().isConnected)?$('.mapwrap',p):null;
+  if(keepWrap)keepWrap.remove();
   const deals=visibleDeals();
   const byStore={};deals.forEach(d=>{(byStore[d.store]=byStore[d.store]||[]).push(d)});
   const sids=Object.keys(byStore);
@@ -1406,9 +1412,11 @@ function renderDMap(){
      '<span class="mtag">🏙 '+esc(currentCity()||'город не определён')+'</span>'+
      '<span class="mtag">🔥 '+deals.length+' скидок · '+sids.length+' магазинов</span></div></div>'+
    '<div class="sec"><h2>Скидки на карте</h2><span class="ln"></span><button class="btn sm gh" id="dmFit">🎯 Всё в экран</button></div>'+
-   '<p class="hint" style="margin:0 0 10px">Маркер — магазин, цифра — лучшая скидка. Тап по маркеру: топ скидок и кнопка «Все скидки магазина». Выбор магазинов — на вкладке «Карта».</p>'+
+   '<p class="hint" style="margin:0 0 10px">Маркер — магазин, цифра — количество скидок. Тап по маркеру: топ скидок и кнопка «Все скидки магазина». Выбор магазинов — на вкладке «Карта».</p>'+
    (deals.length?'<div class="deals">'+deals.slice(0,10).map(dealCard).join('')+'</div>'
     :'<div class="empty"><em>🗺</em><b>Нет скидок под порог '+S.minPct+'%</b>Снизь порог кнопкой 🎚 в шапке или добавь магазины на вкладке «Карта».</div>');
+  if(keepWrap){const w=$('.mapwrap',p);if(w){const ov=$('.mapover',w),old=$('.mapover',keepWrap);
+    if(ov&&old)old.replaceWith(ov);w.replaceWith(keepWrap);}}
   $$('[data-deal]',p).forEach(b=>b.onclick=()=>openDeal(b.dataset.deal));
   $$('[data-stock]',p).forEach(el=>el.onclick=e=>{e.stopPropagation();
     const d=S.deals.find(x=>x.id===el.dataset.stock);if(d)stockSheet(d)});
@@ -1417,7 +1425,8 @@ function renderDMap(){
     const b=L.latLngBounds(sids.map(id=>{const s=storeById(id);return[s.lat,s.lon]}));
     dmObj.fitBounds(b.pad(.2));Snd.play('tick')}};
   bindCommon(p);
-  initDMap(byStore);
+  if(keepWrap)syncDMap(byStore);
+  else{if(dmObj){try{dmObj.remove()}catch(e){}dmObj=null;dmMarkers={};dmLayer=null;dmCircle=null}initDMap(byStore);}
 }
 function initDMap(byStore){
   const host=$('#dmap');if(!host)return;
@@ -1427,32 +1436,41 @@ function initDMap(byStore){
   dmObj=L.map(host,{zoomControl:true,preferCanvas:true,attributionControl:false}).setView([g.lat,g.lon],S.user.radius?13:11);
   L.control.attribution({prefix:false}).addTo(dmObj);
   L.tileLayer(TILES.scheme[0],{maxZoom:19,attribution:TILES.scheme[1],keepBuffer:2,updateWhenIdle:true}).addTo(dmObj);
-  if(S.user.radius)L.circle([g.lat,g.lon],{radius:S.user.radius*1000,color:'#B8FF3C',weight:2,opacity:.85,
-    fillColor:'#B8FF3C',fillOpacity:.07,dashArray:'6 7'}).addTo(dmObj);
+  dmCircle=S.user.radius?L.circle([g.lat,g.lon],{radius:S.user.radius*1000,color:'#B8FF3C',weight:2,opacity:.85,
+    fillColor:'#B8FF3C',fillOpacity:.07,dashArray:'6 7'}).addTo(dmObj):null;
   dmLayer=L.layerGroup().addTo(dmObj);
-  const refresh=()=>{
-    if(!dmObj||!dmLayer)return;
-    dmLayer.clearLayers();dmMarkers={};
-    const b=dmObj.getBounds().pad(.25);let added=0;
-    for(const sid in byStore){
-      if(added>=250)break;
-      const s=storeById(sid);if(!s||!b.contains([s.lat,s.lon]))continue;
-      const list=byStore[sid].slice().sort((a,c)=>c.pct-a.pct);
-      const top=list[0];
-      const mk=L.marker([s.lat,s.lon],{icon:L.divIcon({className:'',
-        html:'<div class="mk '+s.chain+' sel"><i style="font-size:9px">'+top.pct+'%</i></div>',
-        iconSize:[30,30],iconAnchor:[15,28]})});
-      mk.bindPopup(()=>{
-        const ls=byStore[sid].slice().sort((a,c)=>c.pct-a.pct);
-        return '<b>'+esc(s.address)+'</b><br>'+CH[s.chain].n+' · '+ls.length+' скидок ≥'+S.minPct+'%<br>'+
-        ls.slice(0,3).map(d=>'· '+esc(d.name)+' — <b>'+rub(d.price)+'</b> (−'+d.pct+'%)').join('<br>')+
-        '<button class="btn sm pri" style="margin-top:8px;width:100%" onclick="window.__sd(\''+esc(sid)+'\')">🛒 Все скидки магазина</button>'});
-      mk.addTo(dmLayer);dmMarkers[sid]=mk;added++;
-    }
-  };
-  refresh();
-  let t;dmObj.on('moveend zoomend',()=>{clearTimeout(t);t=setTimeout(refresh,250)});
+  dmByStore=byStore;
+  refreshDMapMarkers();
+  let t;dmObj.on('moveend zoomend',()=>{clearTimeout(t);t=setTimeout(refreshDMapMarkers,250)});
   setTimeout(()=>{try{dmObj.invalidateSize()}catch(e){}},240);
+}
+function refreshDMapMarkers(){
+  if(!dmObj||!dmLayer)return;
+  dmLayer.clearLayers();dmMarkers={};
+  const b=dmObj.getBounds().pad(.25);let added=0;
+  for(const sid in dmByStore){
+    if(added>=250)break;
+    const s=storeById(sid);if(!s||!inRadius(s)||!b.contains([s.lat,s.lon]))continue;
+    const mk=L.marker([s.lat,s.lon],{icon:L.divIcon({className:'',
+      html:'<div class="mk '+s.chain+' sel"><i style="font-size:10px">'+dmByStore[sid].length+'</i></div>',
+      iconSize:[30,30],iconAnchor:[15,28]})});
+    mk.bindPopup(()=>{
+      const ls=dmByStore[sid].slice().sort((a,c)=>c.pct-a.pct);
+      return '<b>'+esc(s.address)+'</b><br>'+CH[s.chain].n+' · '+ls.length+' скидок ≥'+S.minPct+'%<br>'+
+      ls.slice(0,3).map(d=>'· '+esc(d.name)+' — <b>'+rub(d.price)+'</b> (−'+d.pct+'%)').join('<br>')+
+      '<button class="btn sm pri" style="margin-top:8px;width:100%" onclick="window.__sd(\''+esc(sid)+'\')">🛒 Все скидки магазина</button>'});
+    mk.addTo(dmLayer);dmMarkers[sid]=mk;added++;
+  }
+}
+function syncDMap(byStore){
+  dmByStore=byStore;
+  const g=S.user.geo||{lat:55.752,lon:37.617};
+  if(S.user.radius&&!dmCircle)dmCircle=L.circle([g.lat,g.lon],{radius:S.user.radius*1000,color:'#B8FF3C',weight:2,opacity:.85,
+    fillColor:'#B8FF3C',fillOpacity:.07,dashArray:'6 7'}).addTo(dmObj);
+  if(!S.user.radius&&dmCircle){dmObj.removeLayer(dmCircle);dmCircle=null}
+  if(dmCircle){dmCircle.setLatLng([g.lat,g.lon]);dmCircle.setRadius(S.user.radius*1000)}
+  refreshDMapMarkers();
+  setTimeout(()=>{try{dmObj.invalidateSize()}catch(e){}},60);
 }
 function storeDealsSheet(id){
   const s=storeById(id);if(!s)return;
