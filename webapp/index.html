@@ -354,7 +354,6 @@ textarea:focus{border-color:var(--cyan)}
   <nav>
     <button class="tab act" data-tab="deals"><em>🔥</em><b>Скидки</b><span class="bdg" id="bDeals" hidden>0</span></button>
     <button class="tab" data-tab="map"><em>🗺</em><b>Карта</b></button>
-    <button class="tab" data-tab="dmap"><em>📍</em><b>На карте</b></button>
     <button class="tab" data-tab="hist"><em>🕘</em><b>История</b></button>
     <button class="tab" data-tab="set"><em>⚙️</em><b>Настройки</b></button>
     <button class="tab" data-tab="me"><em>👤</em><b>Профиль</b></button>
@@ -1189,6 +1188,22 @@ async function clearStores(){
 
 /* ═══ Карта ═══ */
 let mapObj=null,markers={},circle=null,meMk=null,mapDealCnt={},mapFilterKey='';
+function mapInstructions(kind){
+  const rows=kind==='map'?[
+   '🔵 <b>Бирюзовая точка</b> — центр радиуса. <b>Зажмите её пальцем и тащите</b> в нужное место, затем отпустите — магазины пересчитаются от новой точки. Двигать саму карту при этом не нужно.',
+   '🎚 <b>Ползунок «Радиус»</b> — тяните круглый бегунок влево-вправо или нажмите готовую кнопку (1–10 км, ∞): как далеко от центра искать магазины.',
+   '🏪 <b>Тап по маркеру</b> магазина — «В мои» / «Убрать». Маркеры рисуются только внутри радиуса и только когда карта остановилась (после движения или зума).',
+   '📍 <b>«Моё гео»</b> внутри Telegram часто не работает: платформа не даёт мини-аппу доступ к геолокации, даже если она включена в телефоне. Что делать: нажать «🏙 Выбрать город», передвинуть бирюзовую точку вручную, или прислать геопозицию в чат бота (раздел «Магазины» → «📍 Отправить мою геопозицию») — центр карты встанет по ней.',
+   '🗺 Карту можно двигать пальцем и масштабировать щипком. «🎯 Показать все» — вписать точки в экран, «🗑 Очистить» — убрать все мои магазины.'
+  ]:[
+   '🔢 <b>Маркер — магазин, цифра над ним — количество скидок</b> не ниже порога (кнопка 🎚 в шапке).',
+   '🛒 <b>Тап по маркеру</b> — топ-3 скидки магазина и кнопка «Все скидки магазина».',
+   '📍 Точки рисуются только в вашем радиусе и только при остановке карты. Центр (бирюзовая точка) и радиус настраиваются на вкладке «🗺 Карта» — здесь их можно посмотреть, но не менять.',
+   '🎯 «Всё в экран» — вписать все магазины со скидками. Если пусто — снизьте порог 🎚 или добавьте магазины на вкладке «Карта».'
+  ];
+  return '<div class="sec"><h2>📖 Инструкция</h2><span class="ln"></span></div>'+
+   '<div class="card" style="padding:12px 14px">'+rows.map((r,i)=>'<p class="hint" style="margin:0'+(i<rows.length-1?' 0 8px':'')+';line-height:1.65">'+r+'</p>').join('')+'</div>';
+}
 function renderMap(){
   const p=$('#p-map'),u=S.user,m=S.map;
   if(S.loading){p.innerHTML=skeletons(4);return}
@@ -1224,7 +1239,8 @@ function renderMap(){
    '<div class="slist">'+(near.length?near.map(s=>storeRow(s,dealCnt)).join(''):'<div class="empty"><em>📍</em><b>В радиусе пусто</b>Увеличь радиус или передвинь центр.</div>')+'</div>'+
    '<div class="sec"><h2>Мои магазины · '+S.sel.size+'</h2><span class="ln"></span></div>'+
    '<div class="slist">'+(S.sel.size?[...S.sel].map(storeById).filter(Boolean).sort((a,b)=>kmTo(a)-kmTo(b)).map(s=>storeRow(s,dealCnt)).join(''):
-     '<div class="empty" style="padding:22px"><em>🏪</em><b>Пока ни одного</b>Отметь точки на карте или нажми «Всё в радиусе».</div>')+'</div>';
+     '<div class="empty" style="padding:22px"><em>🏪</em><b>Пока ни одного</b>Отметь точки на карте или нажми «Всё в радиусе».</div>')+'</div>'+
+   mapInstructions('map');
   if(keepWrap){const w=$('.mapwrap',p);if(w){const ov=$('.mapover',w),old=$('.mapover',keepWrap);
     if(ov&&old)old.replaceWith(ov);w.replaceWith(keepWrap);}}
   wireMap(near);
@@ -1300,14 +1316,14 @@ async function autoPick(){
   await sync('/api/stores/bulk',{ids:take.map(s=>s.id),mode:'add'},null,()=>{S.sel=prev});
 }
 function useGeo(){
-  if(!navigator.geolocation){Snd.play('err');toast('Геолокация недоступна — тащи точку вручную',{kind:'bad',icon:'📍'});return}
+  if(!navigator.geolocation){Snd.play('err');toast('Геолокация недоступна. Нажмите «🏙 Выбрать город» или передвиньте бирюзовую точку',{kind:'bad',icon:'📍',ms:4600});return}
   toast('Определяю позицию…',{icon:'📡',ms:1400});
   navigator.geolocation.getCurrentPosition(async pos=>{
     S.user.geo={lat:pos.coords.latitude,lon:pos.coords.longitude};
     renderCurrent();paintHeader();Snd.play('coin');hapN('success');
     await sync('/api/prefs',{lat:S.user.geo.lat,lon:S.user.geo.lon},null,null,'Позиция сохранена');
     if(mapObj)mapObj.setView([S.user.geo.lat,S.user.geo.lon],14);
-  },()=>{Snd.play('err');hapN('error');toast('Нет доступа к гео. Передвинь бирюзовую точку.',{kind:'bad',icon:'🚫'})},
+  },()=>{Snd.play('err');hapN('error');toast('Telegram не даёт доступ к гео, даже если он включён в телефоне. Выберите город 🏙, передвиньте точку вручную или пришлите геопозицию в чат бота — инструкция под картой',{kind:'bad',icon:'🚫',ms:6500})},
   {enableHighAccuracy:true,timeout:9000,maximumAge:60000});
 }
 const TILES={scheme:['https://core-renderer-tiles.maps.yandex.net/tiles?l=map&x={x}&y={y}&z={z}&scale=1&lang=ru_RU','© Яндекс']};
@@ -1414,7 +1430,8 @@ function renderDMap(){
    '<div class="sec"><h2>Скидки на карте</h2><span class="ln"></span><button class="btn sm gh" id="dmFit">🎯 Всё в экран</button></div>'+
    '<p class="hint" style="margin:0 0 10px">Маркер — магазин, цифра — количество скидок. Тап по маркеру: топ скидок и кнопка «Все скидки магазина». Выбор магазинов — на вкладке «Карта».</p>'+
    (deals.length?'<div class="deals">'+deals.slice(0,10).map(dealCard).join('')+'</div>'
-    :'<div class="empty"><em>🗺</em><b>Нет скидок под порог '+S.minPct+'%</b>Снизь порог кнопкой 🎚 в шапке или добавь магазины на вкладке «Карта».</div>');
+    :'<div class="empty"><em>🗺</em><b>Нет скидок под порог '+S.minPct+'%</b>Снизь порог кнопкой 🎚 в шапке или добавь магазины на вкладке «Карта».</div>')+
+   mapInstructions('dmap');
   if(keepWrap){const w=$('.mapwrap',p);if(w){const ov=$('.mapover',w),old=$('.mapover',keepWrap);
     if(ov&&old)old.replaceWith(ov);w.replaceWith(keepWrap);}}
   $$('[data-deal]',p).forEach(b=>b.onclick=()=>openDeal(b.dataset.deal));
@@ -1849,14 +1866,14 @@ function helpSheet(){
   openSheet('<h3>📖 Что умеет «Скидки рядом»</h3><p class="sub">Короткая инструкция — одна минута.</p>'+
    '<div class="card" style="padding:6px 12px">'+
    row('🔥 Лента','Скидки 40–99% в Магните и Пятёрочке. Порог — кнопка 🎚 в шапке, из любого раздела.')+
-   row('🗺 Карта','Подложка «Схема». Тап по маркеру → «Показать все скидки» магазина. Город — кнопка 🏙.')+
+   row('🗺 Карта','Тап по маркеру → «В мои». Центр — бирюзовая точка (тащить пальцем), радиус — ползунок. Город — кнопка 🏙.')+
    row('🔎 Умный поиск','Название, штрихкод или ссылка. Понимает опечатки; если не понял — покажет всю категорию.')+
    row('📷 Сканер','Камера или QR-сканер Telegram. Товар ищется в ближайших магазинах твоего радиуса.')+
    row('🎯 Радар','Следит за товаром и присылает пуш в чат, когда цена падает.')+
    row('🛡 Антифейк','История цены за 7 дней: честная / проверяется / наценка.')+
    row('📦 Магнит','У каждого товара кнопки «Остаток» и «Штрихкод».')+
    row('🕘 История','Три типа: Самовывоз / Магазин / Доставка. По умолчанию — «В магазине».')+
-   row('🔔 Уведомления','Приходят в чат бота. Тихие часы 21:30–06:00.')+
+   row('🔔 Уведомления','Приходят в чат бота.')+
    row('💳 Подписка','Продлевается в чате бота, оплата СБП. Другу −20% по твоей ссылке.')+
    '</div>'+
    '<div class="row" style="margin-top:12px"><button class="btn pri" data-close>Понятно, поехали!</button></div>');
@@ -1867,7 +1884,8 @@ function helpSheet(){
 function go(tab){
   if(S.tab===tab){const p=$('#p-'+tab);if(p)p.scrollTo({top:0,behavior:'smooth'});return}
   S.tab=tab;save();
-  $$('.tab').forEach(b=>b.classList.toggle('act',b.dataset.tab===tab));
+  const nav=tab==='dmap'?'map':tab;
+  $$('.tab').forEach(b=>b.classList.toggle('act',b.dataset.tab===nav));
   $$('.pane').forEach(p=>p.classList.toggle('act',p.id==='p-'+tab));
   renderCurrent();paintHeader();Snd.play('tap');hap();
 }
@@ -1894,7 +1912,7 @@ $('#sndBtn').onclick=()=>{Snd.on=!Snd.on;S.sound=Snd.on;save();paintHeader();if(
   toast(Snd.on?'Звук включён':'Звук выключен',{icon:Snd.on?'🔊':'🔇',ms:1400});if(S.tab==='set')renderSet()};
 addEventListener('keydown',e=>{if(e.key==='Escape'){if(sheetOpen)closeSheet();else if(drawerOpen)closeDrawer()}});
 (async function boot(){
-  $$('.tab').forEach(b=>b.classList.toggle('act',b.dataset.tab===S.tab));
+  $$('.tab').forEach(b=>b.classList.toggle('act',b.dataset.tab===(S.tab==='dmap'?'map':S.tab)));
   $$('.pane').forEach(p=>p.classList.toggle('act',p.id==='p-'+S.tab));
   renderAll();
   await reload();

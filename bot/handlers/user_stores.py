@@ -382,6 +382,8 @@ async def geo_any(m: Message, state: FSMContext):
 
 
 async def _show_near(m: Message, lon, lat):
+    # геопозиция из чата становится центром карты в мини-аппе: внутри Telegram гео недоступно
+    db.sset(f"ugeo:{m.from_user.id}", f"{lon},{lat}")
     rows = _near(lon, lat, 10)
     if not rows:
         await m.answer("В базе пока нет магазинов. Пришли 🔗 ссылку или адрес.", reply_markup=_tools())
