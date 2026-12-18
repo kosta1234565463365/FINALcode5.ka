@@ -545,7 +545,7 @@ def cities(ctx: dict = Depends(auth)):
                             COUNT(*) n, AVG(lat) lat, AVG(lon) lon
                             FROM stores WHERE status IN ('active','expected','alarm')
                             AND city IS NOT NULL AND city != ''
-                            GROUP BY cty ORDER BY n DESC LIMIT 60""").fetchall()
+                            GROUP BY cty ORDER BY n DESC LIMIT 1500""").fetchall()
         return {"ok": True, "cities": [
             {"city": r["cty"], "n": r["n"], "lat": round(r["lat"], 5), "lon": round(r["lon"], 5)}
             for r in rows]}

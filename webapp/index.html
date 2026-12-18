@@ -1288,20 +1288,31 @@ async function citySheet(){
     S.cities=cities;
   }
   openSheet('<h3>🏙 Выбор города</h3><p class="sub">Выбери город — центр карты встанет по нему, геолокация не нужна. Потом можно уточнить центр бирюзовой точкой.</p>'+
-   '<div class="slist" style="margin:0">'+cities.map((c,i)=>
-    '<button class="sitem" data-city="'+i+'"><span class="si" style="background:linear-gradient(140deg,var(--violet),var(--cyan));color:#0B0510">🏙</span>'+
-    '<span class="sv"><b>'+esc(c.city)+'</b><small>'+(c.n?c.n+' магазинов':'центр карты')+'</small></span><span class="sk2">→</span></button>').join('')+'</div>'+
+   '<div class="search" style="margin:0 0 10px"><span>🔎</span><input id="cityq" placeholder="Поиск города…" autocomplete="off"></div>'+
+   '<div id="cityList"></div>'+
    '<div class="row" style="margin-top:12px"><button class="btn gh" data-close>Закрыть</button></div>');
-  $$('[data-city]').forEach(b=>b.onclick=async()=>{
-    const c=S.cities[+b.dataset.city];if(!c)return;
-    closeSheet();
-    S.user.geo={lat:c.lat,lon:c.lon};
-    if(!S.user.radius)S.user.radius=10;
-    save();renderCurrent();paintHeader();Snd.play('coin');hapN('success');
-    toast('Город: '+c.city,{kind:'ok',icon:'🏙',ms:3000});
-    await sync('/api/prefs',{lat:c.lat,lon:c.lon});
-    await reload();
-  });
+  const list=$('#cityList'),q=$('#cityq');
+  const paint=()=>{
+    const v=(q.value||'').trim().toLowerCase().replace(/ё/g,'е');
+    const match=v?cities.filter(c=>c.city.toLowerCase().replace(/ё/g,'е').includes(v)):cities.slice(0,60);
+    list.innerHTML=match.length?'<div class="slist" style="margin:0">'+match.slice(0,200).map(c=>{
+      const i=cities.indexOf(c);
+      return '<button class="sitem" data-city="'+i+'"><span class="si" style="background:linear-gradient(140deg,var(--violet),var(--cyan));color:#0B0510">🏙</span>'+
+      '<span class="sv"><b>'+esc(c.city)+'</b><small>'+(c.n?c.n+' магазинов':'центр карты')+'</small></span><span class="sk2">→</span></button>'}).join('')+'</div>'+
+      (match.length>200?'<p class="hint" style="margin:8px 0 0">Показаны первые 200 — уточни запрос.</p>':'')
+     :'<div class="empty"><em>🔍</em><b>Не нашлось</b>Попробуй другой запрос.</div>';
+    $$('[data-city]',list).forEach(b=>b.onclick=async()=>{
+      const c=S.cities[+b.dataset.city];if(!c)return;
+      closeSheet();
+      S.user.geo={lat:c.lat,lon:c.lon};
+      if(!S.user.radius)S.user.radius=10;
+      save();renderCurrent();paintHeader();Snd.play('coin');hapN('success');
+      toast('Город: '+c.city,{kind:'ok',icon:'🏙',ms:3000});
+      await sync('/api/prefs',{lat:c.lat,lon:c.lon});
+      await reload();
+    });
+  };
+  q.oninput=paint;paint();
   Snd.play('tick');
 }
 async function autoPick(){
