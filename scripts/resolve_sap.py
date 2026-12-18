@@ -281,8 +281,14 @@ def main():
             if known:
                 skipped += 1
             if not a.dry:
+                # координаты из ответа API приоритетнее приблизительного геокода placeholder'а;
+                # существующему магазину не перезаписываем координаты геокодом, если API их не дал
+                api_lon = d.get("lon") or d.get("longitude")
+                api_lat = d.get("lat") or d.get("latitude")
                 if not known:
-                    db.upsert_store(sap, sap, city, addr, r["lon"], r["lat"])
+                    db.upsert_store(sap, sap, city, addr, float(api_lon or r["lon"]), float(api_lat or r["lat"]))
+                elif api_lon and api_lat:
+                    db.upsert_store(sap, sap, city, addr, float(api_lon), float(api_lat))
                 c = db.get_conn()
                 c.execute("UPDATE OR IGNORE user_stores SET store_id=? WHERE store_id=?", (sap, r["store_id"]))
                 c.execute("DELETE FROM user_stores WHERE store_id=?", (r["store_id"],))

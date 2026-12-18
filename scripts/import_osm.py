@@ -12,8 +12,9 @@ from utils import geo
 
 OVERPASS = "https://overpass-api.de/api/interpreter"
 
-# Расширенный bbox: Москва + Московская область (полное покрытие)
-BBOX = (54.10, 35.00, 57.20, 40.50)
+# Москва + Московская область; за этими границами точки получали неверный город
+# и висели в Тверской/Ярославской/Ивановской областях (538 шт. скрыты 2026-12-18)
+BBOX = (54.80, 35.60, 56.95, 40.30)
 
 # Границы города Москва для определения city
 MOW_BBOX = (55.14, 36.80, 56.02, 37.96)
@@ -29,7 +30,6 @@ QUERY = f"""
   nwr["brand"="Пятерочка"]({BBOX[0]},{BBOX[1]},{BBOX[2]},{BBOX[3]});
   nwr["brand"="Pyaterochka"]({BBOX[0]},{BBOX[1]},{BBOX[2]},{BBOX[3]});
   nwr["brand:en"="Pyaterochka"]({BBOX[0]},{BBOX[1]},{BBOX[2]},{BBOX[3]});
-  nwr["operator"="X5 Retail Group"]({BBOX[0]},{BBOX[1]},{BBOX[2]},{BBOX[3]});
 );
 out center tags;
 """
