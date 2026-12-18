@@ -1,4 +1,5 @@
-# collector/magnit_daemon.py v1.7 — обходы по кругу (07:00 + каждые 3 ч) + суточная история + защита статусов человека
+# collector/magnit_daemon.py v1.8 — обходы по кругу (07:00 + каждые 3 ч) + суточная история + защита статусов человека
+# + покрытие: цены только в городах пользователей (каталог всероссийский)
 from __future__ import annotations
 import argparse
 import math
@@ -179,8 +180,35 @@ def pick(c, batch, city, low_hours):
     return [(r["store_id"], r["st"], r["es"]) for r in c.execute(q, args)]
 
 
-def round_stores(c, city=""):
-    """Полный круг: все магазины Магнита кроме паузы/удалённых, по давности обхода."""
+def covered_cities(c):
+    """Города, где есть пользователи: выбранные магазины (любых сетей) + ближайшее к гео пользователя.
+    Каталог магазинов всероссийский, но цены собираются только там, где они кому-то нужны;
+    выбор магазина в новом городе автоматически подключает город к следующему обходу."""
+    cities = {r["city"] for r in c.execute(
+        """SELECT DISTINCT s.city FROM user_stores us JOIN stores s ON s.store_id=us.store_id
+           WHERE COALESCE(s.city,'')!=''""")}
+    geos = c.execute("SELECT v FROM settings WHERE k LIKE 'ugeo:%'").fetchall()
+    if geos:
+        stores = c.execute("""SELECT city, lat, lon FROM stores
+            WHERE COALESCE(city,'')!='' AND lat IS NOT NULL AND lon IS NOT NULL""").fetchall()
+        for g in geos:
+            try:
+                lon, lat = map(float, g["v"].split(","))
+            except Exception:
+                continue
+            best, bd = None, 1e9
+            for s in stores:
+                d = (s["lat"] - lat) ** 2 + ((s["lon"] - lon) * 0.56) ** 2
+                if d < bd:
+                    bd, best = d, s["city"]
+            if best:
+                cities.add(best)
+    return cities
+
+
+def round_stores(c, city="", cities=None):
+    """Полный круг: магазины Магнита кроме паузы/удалённых, по давности обхода.
+    cities — ограничение городов покрытия (None = все)."""
     fz = ",".join("?" * len(FROZEN))
     q = f"""SELECT store_id, COALESCE(NULLIF(store_type,''),'MM') st,
                    COALESCE(empty_streak,0) es
@@ -189,6 +217,9 @@ def round_stores(c, city=""):
     if city:
         q += " AND city=?"
         args.append(city)
+    if cities:
+        q += f" AND city IN ({','.join('?' * len(cities))})"
+        args.extend(sorted(cities))
     q += " ORDER BY COALESCE(last_ping,0) ASC"
     return [(r["store_id"], r["st"], r["es"]) for r in c.execute(q, args)]
 
@@ -411,7 +442,7 @@ def main():
     frozen = c.execute(f"""SELECT COUNT(*) FROM stores WHERE network=?
                            AND COALESCE(status,'') IN ({",".join("?"*len(FROZEN))})""",
                        (NET, *FROZEN)).fetchone()[0]
-    log(f"=== MAGNIT DAEMON v1.6 === магазинов: {total} (на паузе/удалено: {frozen})")
+    log(f"=== MAGNIT DAEMON v1.8 === магазинов: {total} (на паузе/удалено: {frozen})")
     log(f"история: {len(hist_set)} точек × {hd} дн суточно | остальные {od} дн | "
         f"батч={a.batch} порог={a.until_pct}% стр≤{a.pages} БД={db_size_mb()}МБ")
 
@@ -424,13 +455,15 @@ def main():
         slot = wait_round(last_end)
         if not RUN:
             break
-        stores = round_stores(c, a.city)
+        cities = covered_cities(c) if not a.city else None
+        stores = round_stores(c, a.city, cities)
         if not stores:
             log("нет магазинов для обхода — жду")
             time.sleep(IDLE_SLEEP)
             continue
         cycles += 1
-        log(f"=== ОБХОД {cycles} старт {datetime.now(MSK).strftime('%H:%M')} · магазинов: {len(stores)} ===")
+        cov = f" · городов покрытия: {len(cities)}" if cities else ""
+        log(f"=== ОБХОД {cycles} старт {datetime.now(MSK).strftime('%H:%M')} · магазинов: {len(stores)}{cov} ===")
         ds = day_start()
         c_ins = c_skip = c_days = c_susp = c_empty = c_pages = c_cap = c_food = 0
         for code, stype, es in stores:
