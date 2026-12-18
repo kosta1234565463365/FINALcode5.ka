@@ -17,11 +17,10 @@ import magnit_api
 
 
 def main() -> None:
-    c = sqlite3.connect(DB, timeout=30)
+    c = sqlite3.connect(DB, timeout=30, isolation_level=None)
     c.row_factory = sqlite3.Row
     try:
         c.execute("ALTER TABLE products ADD COLUMN badges TEXT DEFAULT ''")
-        c.commit()
         print("column badges added", flush=True)
     except sqlite3.OperationalError:
         pass
@@ -50,13 +49,11 @@ def main() -> None:
             c.execute("UPDATE products SET img_url=?, badges=? WHERE plu=?",
                       (it["img_url"], json.dumps(badges, ensure_ascii=False), plu))
             ok += 1
-            if ok % 20 == 0:
-                c.commit()
+            if ok % 50 == 0:
                 print(f"{i}/{len(rows)} filled={ok} fail={fail}", flush=True)
         else:
             fail += 1
         time.sleep(random.uniform(1.0, 1.6))
-    c.commit()
     left = c.execute("SELECT COUNT(*) FROM products WHERE img_url IS NULL OR img_url=''").fetchone()[0]
     print(f"DONE filled={ok} fail={fail} still_missing={left}", flush=True)
     c.close()

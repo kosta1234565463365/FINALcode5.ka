@@ -111,7 +111,7 @@ def full_pass(f, bm):
         _c.close()
         pool = [x for x in pool if x not in have]
         if pool:
-            per = max(1, int(db.sget("rot_per_wave", "50") or 50))
+            per = max(1, int(db.sget("rot_per_wave", "300") or 300))
             take = pool[:per]
             _c = db.get_conn()
             _c.execute("UPDATE stores SET last_ping=? WHERE store_id IN (%s)"
@@ -391,7 +391,7 @@ def main():
             if not wave:
                 time.sleep(30); continue
             n = wave["wave_number"]
-            logger.info(f"[Runner] === ВОЛНА {n} в {wave['actual_time']} ===")
+            logger.info(f"[Runner] === ОБХОД {n} в {wave['actual_time']} ===")
             try:
                 if not _has_spuid(bm):
                     logger.warning(f"[Runner] волна {n}: нет сессии, восстанавливаю...")

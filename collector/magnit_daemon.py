@@ -1,4 +1,4 @@
-# collector/magnit_daemon.py v1.6 — суточная история по охвату + защита статусов человека
+# collector/magnit_daemon.py v1.7 — обходы по кругу (07:00 + каждые 3 ч) + суточная история + защита статусов человека
 from __future__ import annotations
 import argparse
 import math
@@ -19,6 +19,7 @@ DB = os.environ.get("DB_PATH", "/opt/5ka_bot/5ka_data.db")
 NET = "magnit"
 MSK = timezone(timedelta(hours=3))
 PAUSE_MIN, PAUSE_MAX = 1.5, 2.5
+ROUND_TIMES = ["07:00", "10:00", "13:00", "16:00", "19:00", "22:00"]
 STOCK_SUSPECT = 500
 EMPTY_ALARM, EMPTY_BROKEN = 3, 10
 IDLE_SLEEP = 60
@@ -176,6 +177,47 @@ def pick(c, batch, city, low_hours):
     q += " ORDER BY COALESCE(last_ping,0) ASC LIMIT ?"
     args.append(batch)
     return [(r["store_id"], r["st"], r["es"]) for r in c.execute(q, args)]
+
+
+def round_stores(c, city=""):
+    """Полный круг: все магазины Магнита кроме паузы/удалённых, по давности обхода."""
+    fz = ",".join("?" * len(FROZEN))
+    q = f"""SELECT store_id, COALESCE(NULLIF(store_type,''),'MM') st,
+                   COALESCE(empty_streak,0) es
+            FROM stores WHERE network=? AND COALESCE(status,'') NOT IN ({fz})"""
+    args = [NET, *FROZEN]
+    if city:
+        q += " AND city=?"
+        args.append(city)
+    q += " ORDER BY COALESCE(last_ping,0) ASC"
+    return [(r["store_id"], r["st"], r["es"]) for r in c.execute(q, args)]
+
+
+def next_round_after(base_ts):
+    now = datetime.now(MSK)
+    cands = []
+    for day_off in (-1, 0, 1):
+        d = now + timedelta(days=day_off)
+        for t in ROUND_TIMES:
+            h, mm = map(int, t.split(":"))
+            dt = datetime(d.year, d.month, d.day, h, mm, tzinfo=MSK)
+            if dt.timestamp() >= base_ts:
+                cands.append(dt.timestamp())
+    return min(cands) if cands else None
+
+
+def wait_round(last_end):
+    """Ждём ближайший слот обхода после завершения предыдущего круга.
+    Если обход длился дольше 3 часов и слот уже прошёл — стартуем сразу,
+    обходы не наслаиваются. При старте демона догоняем последний прошедший слот."""
+    base = last_end if last_end else time.time() - 3 * 3600
+    nxt = next_round_after(base)
+    if nxt and nxt > time.time():
+        log(f"следующий обход в {datetime.fromtimestamp(nxt, MSK).strftime('%H:%M')} "
+            f"(через {int((nxt - time.time()) // 60)} мин)")
+    while RUN and nxt and time.time() < nxt:
+        time.sleep(min(30, max(1, nxt - time.time())))
+    return nxt
 
 
 def scan_store(code, stype, until_pct, max_pages):
@@ -376,14 +418,19 @@ def main():
     cycles = 0
     g_ins = g_skip = g_days = g_susp = g_empty = g_pages = g_cap = g_food = 0
     last_ret = 0
+    last_end = 0.0
     deep = deep_pairs(c)
     while RUN:
-        stores = pick(c, a.batch, a.city, a.low_yield_hours)
+        slot = wait_round(last_end)
+        if not RUN:
+            break
+        stores = round_stores(c, a.city)
         if not stores:
-            log("очередь пуста — жду")
+            log("нет магазинов для обхода — жду")
             time.sleep(IDLE_SLEEP)
             continue
         cycles += 1
+        log(f"=== ОБХОД {cycles} старт {datetime.now(MSK).strftime('%H:%M')} · магазинов: {len(stores)} ===")
         ds = day_start()
         c_ins = c_skip = c_days = c_susp = c_empty = c_pages = c_cap = c_food = 0
         for code, stype, es in stores:
@@ -445,7 +492,7 @@ def main():
 
         if a.once or (a.max_cycles and cycles >= a.max_cycles):
             break
-        time.sleep(random.uniform(3, 6))
+        last_end = time.time()
 
     log(f"ИТОГ: циклов={cycles} +цен={g_ins} новых_суток={g_days} дубл={g_skip} "
         f"стр={g_pages} упоров={g_cap} пустых={g_empty} БД={db_size_mb()}МБ")

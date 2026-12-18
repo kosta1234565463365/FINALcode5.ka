@@ -1,8 +1,8 @@
-# collector/scheduler.py v3.1 — непрерывный режим + сторож зависших задач и барьера
+# collector/scheduler.py v4.0 — обходы по кругу: старт 07:00, каждые 3 часа, без волн
 import time
 from datetime import datetime
 from core import db
-from core.config import MSK
+from core.config import MSK, ROUND_TIMES
 
 STUCK_AFTER_S = 1800
 
@@ -20,17 +20,26 @@ def _date():
     return datetime.now(MSK).strftime("%Y-%m-%d")
 
 
+def _now_min():
+    n = datetime.now(MSK)
+    return n.hour * 60 + n.minute
+
+
 def _pending():
+    """Ближайший слот обхода, время которого уже наступило."""
     c = db.get_conn()
-    r = c.execute("""SELECT * FROM wave_schedule WHERE date=? AND executed=0
-                     ORDER BY wave_number LIMIT 1""", (_date(),)).fetchone()
+    rows = c.execute("""SELECT * FROM wave_schedule WHERE date=? AND executed=0
+                        ORDER BY wave_number""", (_date(),)).fetchall()
     c.close()
-    return r
+    nm = _now_min()
+    for r in rows:
+        if _hm(r["actual_time"]) <= nm:
+            return r
+    return None
 
 
 def _heal():
-    """Сторож: задачи, застрявшие в running >30 мин, и барьер без живого прозвона.
-    Раньше такая хватка останавливала коллектор навсегда и без единой записи в лог."""
+    """Сторож: задачи, застрявшие в running >30 мин, и барьер без живого прозвона."""
     now = int(time.time())
     healed = 0
     c = db.get_conn()
@@ -46,7 +55,7 @@ def _heal():
             c.commit()
             c.close()
             db.sset("watch_tasks", "")
-            db.sset("watch_tasks_ts", "0")
+            db.sset("watch_tasks_ts", str(now))
             healed = len(ids)
     else:
         db.sset("watch_tasks", sig)
@@ -58,7 +67,9 @@ def _heal():
 
 
 def ensure_today_schedule():
-    """Непрерывный режим: ровно один ожидающий слот + сторож + чистка старья."""
+    """Слоты обходов на сегодня: 07:00, 10:00, 13:00, 16:00, 19:00, 22:00.
+    Прошлые слоты помечаем пропущенными, кроме последнего прошедшего —
+    он выполняется как догоняющий обход при старте."""
     c = db.get_conn()
     c.execute("DELETE FROM wave_schedule WHERE date < date('now','-7 days')")
     c.commit()
@@ -67,15 +78,17 @@ def ensure_today_schedule():
         _heal()
     except Exception:
         pass
-    if _pending():
-        return
+    day = _date()
     c = db.get_conn()
-    n = c.execute("SELECT COALESCE(MAX(wave_number),0)+1 n FROM wave_schedule WHERE date=?",
-                  (_date(),)).fetchone()["n"]
-    hm = datetime.now(MSK).strftime("%H:%M")
-    c.execute("""INSERT OR IGNORE INTO wave_schedule
-                 (date,wave_number,base_time,actual_time,executed) VALUES(?,?,?,?,0)""",
-              (_date(), n, hm, hm))
+    for i, t in enumerate(ROUND_TIMES, 1):
+        c.execute("""INSERT OR IGNORE INTO wave_schedule
+                     (date,wave_number,base_time,actual_time,executed) VALUES(?,?,?,?,0)""",
+                  (day, i, t, t))
+    nm = _now_min()
+    past = [i for i, t in enumerate(ROUND_TIMES, 1) if _hm(t) <= nm]
+    for i in past[:-1]:
+        c.execute("UPDATE wave_schedule SET executed=2 WHERE date=? AND wave_number=? AND executed=0",
+                  (day, i))
     c.commit()
     c.close()
 
@@ -87,7 +100,18 @@ def get_next_wave():
 
 
 def seconds_until_next_wave():
-    return 0
+    c = db.get_conn()
+    rows = c.execute("""SELECT * FROM wave_schedule WHERE date=? AND executed=0
+                        ORDER BY wave_number""", (_date(),)).fetchall()
+    c.close()
+    n = datetime.now(MSK)
+    nm = n.hour * 60 + n.minute
+    for r in rows:
+        d = _hm(r["actual_time"]) - nm
+        if d <= 0:
+            return 0
+        return d * 60 - n.second
+    return ((24 * 60 - nm) + _hm(ROUND_TIMES[0])) * 60 - n.second
 
 
 def mark_wave_executed(num):
