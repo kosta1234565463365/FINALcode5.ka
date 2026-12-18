@@ -1188,10 +1188,13 @@ async function clearStores(){
 }
 
 /* ═══ Карта ═══ */
-let mapObj=null,markers={},circle=null,meMk=null;
+let mapObj=null,markers={},circle=null,meMk=null,mapDealCnt={},mapFilterKey='';
 function renderMap(){
   const p=$('#p-map'),u=S.user,m=S.map;
   if(S.loading){p.innerHTML=skeletons(4);return}
+  // живой узел карты переносим в новую разметку: пересоздание Leaflet на каждый тап = перезагрузка тайлов и лаги
+  const keepWrap=(m.view==='map'&&mapObj&&mapObj.getContainer().isConnected)?$('.mapwrap',p):null;
+  if(keepWrap)keepWrap.remove();
   const dealCnt={};S.deals.forEach(d=>{if(d.pct>=S.minPct)dealCnt[d.store]=(dealCnt[d.store]||0)+1});
   const near=S.stores.filter(s=>inRadius(s)&&(m.chain==='all'||s.chain===m.chain)&&(m.status==='all'||s.status===m.status)&&(!m.onlySel||S.sel.has(s.id)))
     .sort((a,b)=>kmTo(a)-kmTo(b));
@@ -1222,9 +1225,16 @@ function renderMap(){
    '<div class="sec"><h2>Мои магазины · '+S.sel.size+'</h2><span class="ln"></span></div>'+
    '<div class="slist">'+(S.sel.size?[...S.sel].map(storeById).filter(Boolean).sort((a,b)=>kmTo(a)-kmTo(b)).map(s=>storeRow(s,dealCnt)).join(''):
      '<div class="empty" style="padding:22px"><em>🏪</em><b>Пока ни одного</b>Отметь точки на карте или нажми «Всё в радиусе».</div>')+'</div>';
+  if(keepWrap){const w=$('.mapwrap',p);if(w){const ov=$('.mapover',w),old=$('.mapover',keepWrap);
+    if(ov&&old)old.replaceWith(ov);w.replaceWith(keepWrap);}}
   wireMap(near);
-  if(m.view==='map')initMap(dealCnt);
-  else{const w=$('.mapwrap',p);if(w)w.innerHTML='<div class="mapfail"><div><div style="font-size:38px;margin-bottom:8px">📋</div>Режим списка.<br>Все точки ниже — тап включает магазин.</div></div>';mapObj=null}
+  if(m.view==='map'){
+    if(keepWrap)syncMap(dealCnt);
+    else{if(mapObj){try{mapObj.remove()}catch(e){}mapObj=null;markers={};mkLayer=null}initMap(dealCnt);}
+  }else{
+    if(mapObj){try{mapObj.remove()}catch(e){}mapObj=null;markers={};mkLayer=null}
+    const w=$('.mapwrap',p);if(w)w.innerHTML='<div class="mapfail"><div><div style="font-size:38px;margin-bottom:8px">📋</div>Режим списка.<br>Все точки ниже — тап включает магазин.</div></div>';
+  }
 }
 function storeRow(s,dealCnt){
   const on=S.sel.has(s.id);
@@ -1319,34 +1329,60 @@ function initMap(dealCnt){
   meMk.on('dragend',async e=>{const ll=e.target.getLatLng();S.user.geo={lat:ll.lat,lon:ll.lng};
     Snd.play('tick');hap();if(S.map.auto)await autoPick();renderMap();paintHeader();
     await sync('/api/prefs',{lat:ll.lat,lon:ll.lng})});
-  const cnt=dealCnt||{};
+  mapDealCnt=dealCnt||{};
+  mapFilterKey=S.map.chain+'|'+S.map.status+'|'+(S.map.onlySel?1:0);
   mkLayer=L.layerGroup().addTo(mapObj);
-  const refreshMarkers=()=>{
-    if(!mapObj||!mkLayer)return;
-    mkLayer.clearLayers();markers={};
-    const b=mapObj.getBounds().pad(.25);
-    let added=0;
-    for(const s of S.stores){
-      if(added>=250)break;
-      if(!b.contains([s.lat,s.lon]))continue;
-      const on=S.sel.has(s.id);
-      if(S.map.onlySel&&!on)continue;
-      const dim=(S.map.chain!=='all'&&s.chain!==S.map.chain)||(S.map.status!=='all'&&s.status!==S.map.status);
-      const mk=L.marker([s.lat,s.lon],{icon:L.divIcon({className:'',
-        html:'<div class="mk '+s.chain+' '+(on?'sel':'')+' '+(dim?'dim':'')+'"><i>'+CH[s.chain].s+'</i></div>',
-        iconSize:[26,26],iconAnchor:[13,24]})});
-      mk.bindPopup(()=>{
-        const n=cnt[s.id]||0;
-        return '<b>'+esc(s.address)+'</b><br><span style="color:'+CH[s.chain].c+'">'+CH[s.chain].n+'</span> · '+(ST[s.type]||s.type)+'<br>'+
-        distTxt(kmTo(s))+' · '+n+' скидок ≥'+S.minPct+'%<br>'+
-        '<button class="btn sm pri" style="margin-top:8px;width:100%" onclick="window.__sd(\''+esc(s.id)+'\')">🛒 Показать все скидки</button>'+
-        '<button class="btn sm '+(on?'dg':'gh')+'" style="margin-top:6px;width:100%" onclick="window.__tg(\''+esc(s.id)+'\')">'+(on?'➖ Убрать из моих':'➕ В мои')+'</button>'});
-      mk.addTo(mkLayer);markers[s.id]=mk;added++;
-    }
-  };
-  refreshMarkers();
-  let mt;mapObj.on('moveend zoomend',()=>{clearTimeout(mt);mt=setTimeout(refreshMarkers,250)});
+  refreshMapMarkers();
+  let mt;mapObj.on('moveend zoomend',()=>{clearTimeout(mt);mt=setTimeout(refreshMapMarkers,250)});
   setTimeout(()=>{try{mapObj.invalidateSize()}catch(e){}},240);
+}
+function refreshMapMarkers(){
+  if(!mapObj||!mkLayer)return;
+  mkLayer.clearLayers();markers={};
+  const b=mapObj.getBounds().pad(.25);
+  let added=0;
+  for(const s of S.stores){
+    if(added>=250)break;
+    if(!b.contains([s.lat,s.lon]))continue;
+    const on=S.sel.has(s.id);
+    if(S.map.onlySel&&!on)continue;
+    const dim=(S.map.chain!=='all'&&s.chain!==S.map.chain)||(S.map.status!=='all'&&s.status!==S.map.status);
+    const mk=L.marker([s.lat,s.lon],{icon:L.divIcon({className:'',
+      html:'<div class="mk '+s.chain+' '+(on?'sel':'')+' '+(dim?'dim':'')+'"><i>'+CH[s.chain].s+'</i></div>',
+      iconSize:[26,26],iconAnchor:[13,24]})});
+    mk.bindPopup(()=>{
+      const onNow=S.sel.has(s.id);
+      const n=mapDealCnt[s.id]||0;
+      return '<b>'+esc(s.address)+'</b><br><span style="color:'+CH[s.chain].c+'">'+CH[s.chain].n+'</span> · '+(ST[s.type]||s.type)+'<br>'+
+      distTxt(kmTo(s))+' · '+n+' скидок ≥'+S.minPct+'%<br>'+
+      '<button class="btn sm pri" style="margin-top:8px;width:100%" onclick="window.__sd(\''+esc(s.id)+'\')">🛒 Показать все скидки</button>'+
+      '<button class="btn sm '+(onNow?'dg':'gh')+'" style="margin-top:6px;width:100%" onclick="window.__tg(\''+esc(s.id)+'\')">'+(onNow?'➖ Убрать из моих':'➕ В мои')+'</button>'});
+    mk.addTo(mkLayer);markers[s.id]=mk;added++;
+  }
+}
+function paintMarkerSel(){
+  if(!mapObj)return;
+  const idx={};S.stores.forEach(s=>idx[s.id]=s);
+  for(const id in markers){
+    const s=idx[id];if(!s)continue;
+    const el=markers[id].getElement();if(!el||!el.firstChild)continue;
+    const on=S.sel.has(id);
+    const dim=(S.map.chain!=='all'&&s.chain!==S.map.chain)||(S.map.status!=='all'&&s.status!==S.map.status);
+    el.firstChild.className='mk '+s.chain+' '+(on?'sel':'')+' '+(dim?'dim':'');
+  }
+}
+function syncMap(dealCnt){
+  mapDealCnt=dealCnt||{};
+  const g=S.user.geo||{lat:55.752,lon:37.617};
+  if(circle){circle.setLatLng([g.lat,g.lon]);circle.setRadius((S.user.radius||15)*1000)}
+  if(meMk){const ll=meMk.getLatLng();
+    if(Math.abs(ll.lat-g.lat)>1e-9||Math.abs(ll.lng-g.lon)>1e-9){
+      meMk.setLatLng([g.lat,g.lon]);mapObj.setView([g.lat,g.lon],mapObj.getZoom());
+    }}
+  const fk=S.map.chain+'|'+S.map.status+'|'+(S.map.onlySel?1:0);
+  if(fk!==mapFilterKey){mapFilterKey=fk;refreshMapMarkers()}
+  else paintMarkerSel();
+  setTimeout(()=>{try{mapObj.invalidateSize()}catch(e){}},60);
 }
 window.__tg=id=>{toggleStore(id);if(mapObj&&markers[id])markers[id].closePopup()};
 window.__sd=id=>{if(mapObj&&markers[id])markers[id].closePopup();
