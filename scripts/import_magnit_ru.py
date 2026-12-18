@@ -15,7 +15,11 @@ import magnit_api as m
 
 DB = os.environ.get("DB_PATH", "/opt/5ka_bot/5ka_data.db")
 NET = "magnit"
-ROOT = (41.2, 69.5, 19.5, 180.0)  # lat_min, lat_max, lon_min, lon_max — вся Россия
+# API не принимает слишком большие bbox (вся Россия одним запросом → 0),
+# поэтому стартуем сеткой 4°×6.4°; плотные ячейки делятся quadtree до ≤600 магазинов.
+LAT_MIN, LAT_MAX = 41.2, 69.5
+LON_MIN, LON_MAX = 19.5, 180.0
+SEED_LAT_STEP, SEED_LON_STEP = 4.0, 6.4
 MIN_LAT_STEP = 0.02
 MAX_PER_BOX = 600
 SORT = {"sortBy": "SORT_BY_CITY", "sortType": "SORT_TYPE_ASC"}
@@ -35,21 +39,55 @@ def init_queue(c):
         lat_min REAL, lat_max REAL, lon_min REAL, lon_max REAL,
         done INTEGER DEFAULT 0)""")
     if not c.execute("SELECT COUNT(*) n FROM import_queue").fetchone()["n"]:
-        c.execute("INSERT INTO import_queue (lat_min,lat_max,lon_min,lon_max) VALUES (?,?,?,?)", ROOT)
+        la = LAT_MIN
+        while la < LAT_MAX:
+            lo = LON_MIN
+            while lo < LON_MAX:
+                c.execute("INSERT INTO import_queue (lat_min,lat_max,lon_min,lon_max) VALUES (?,?,?,?)",
+                          (la, min(la + SEED_LAT_STEP, LAT_MAX), lo, min(lo + SEED_LON_STEP, LON_MAX)))
+                lo += SEED_LON_STEP
+            la += SEED_LAT_STEP
     c.commit()
 
 
+CITY_STOP = {"ул", "улица", "пр-кт", "проспект", "пер", "переулок", "мкр", "микрорайон",
+             "ш", "шоссе", "б-р", "бульвар", "пл", "площадь", "наб", "набережная",
+             "туп", "тупик", "проезд", "пр-д", "линия", "км", "зд", "д", "стр", "к",
+             "корпус", "помещ", "помещение", "литера", "офис", "оф", "кв", "квартира",
+             "тер", "территория", "сад", "снт", "промзона", "им", "г", "с", "село",
+             "деревня", "пос", "пгт", "аул", "хутор", "станица", "ст-ца", "рп", "кп"}
+
+
+def _clean_city(s):
+    words = []
+    for w in s.split():
+        wl = w.lower().strip(".,")
+        if wl in CITY_STOP or re.match(r"^\d", wl):
+            break
+        words.append(w.strip(".,"))
+    return " ".join(words)
+
+
 def city_of(addr):
-    a = addr or ""
-    mm = re.search(r"\bг\.?\s+([А-ЯЁ][а-яё\-]+)", a)
+    a = (addr or "").strip()
+    mm = re.search(r"\bг\.?\s+([^,]+)", a)  # "г Казань", "г Нижний Новгород", "г Южно-Сухокумск"
+    if mm:
+        c = _clean_city(mm.group(1))
+        if c:
+            return c
+    mm = re.search(r"([А-ЯЁ][А-ЯЁа-яё\-]+(?:\s+[А-ЯЁ][А-ЯЁа-яё\-]+)?)\s+г\b", a)  # "Москва г"
     if mm:
         return mm.group(1)
-    mm = re.search(r"([А-ЯЁ][а-яё\-]+)\s+г\b", a)
+    mm = re.search(r"\b(?:пгт|село|с|п|пос|д|рп|аул|хутор|станица|ст-ца)\.?\s+([А-ЯЁ][А-ЯЁа-яё\-]+)", a)
     if mm:
         return mm.group(1)
-    mm = re.search(r"\b(?:пгт|п|д|пос)\.?\s+([А-ЯЁ][а-яё\-]+)", a)
-    if mm:
-        return mm.group(1)
+    # город без префикса после региона: "Респ Дагестан, Буйнакск, ..." / "X обл, Домодедово, ..."
+    for p in [p.strip() for p in a.split(",")][1:]:
+        if not p or re.match(r"^(респ|республика)|\b(обл|край|АО|округ)\b", p, re.I):
+            continue
+        c = _clean_city(p)
+        if c and c[0].isupper():
+            return c
     return ""
 
 
@@ -117,8 +155,9 @@ def main():
 
     c = conn()
     if a.probe:
-        rows, total = fetch_box(*ROOT)
-        print(f"корневой bbox: total={total}, получено {len(rows)}", flush=True)
+        rows, total = fetch_box(55.5, 56.0, 37.2, 38.0)
+        mg = sum(1 for r in rows if (r.get("externalId") or {}).get("owner") == m.OWNER)
+        print(f"Москва центр: total={total}, получено {len(rows)}, Магнит в первых 50: {mg}", flush=True)
         return
     init_queue(c)
     now = int(time.time())
