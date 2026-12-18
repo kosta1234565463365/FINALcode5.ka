@@ -345,6 +345,7 @@ textarea:focus{border-color:var(--cyan)}
     <section class="pane act" id="p-deals"></section>
     <section class="pane" id="p-map"></section>
     <section class="pane" id="p-radar"></section>
+    <section class="pane" id="p-hist"></section>
     <section class="pane" id="p-set"></section>
     <section class="pane" id="p-me"></section>
   </main>
@@ -352,6 +353,7 @@ textarea:focus{border-color:var(--cyan)}
     <button class="tab act" data-tab="deals"><em>🔥</em><b>Скидки</b><span class="bdg" id="bDeals" hidden>0</span></button>
     <button class="tab" data-tab="map"><em>🗺</em><b>Карта</b></button>
     <button class="tab" data-tab="radar"><em>🎯</em><b>Радар</b><span class="bdg" id="bRadar" hidden>0</span></button>
+    <button class="tab" data-tab="hist"><em>🕘</em><b>История</b></button>
     <button class="tab" data-tab="set"><em>⚙️</em><b>Настройки</b></button>
     <button class="tab" data-tab="me"><em>👤</em><b>Профиль</b></button>
   </nav>
@@ -712,6 +714,8 @@ async function radarAdd(q,plu,cat,emo,pct){
   S.radar.push(item);paintHeader();if(S.tab==='radar')renderRadar();
   const j=await sync('/api/radar',{q,plu:plu||null,pct},null,()=>{S.radar=S.radar.filter(r=>r!==item)});
   if(j&&j.id)item.id=String(j.id);
+  if(j!==false){const m=S.deals.find(x=>(plu&&x.plu===plu)||x.name.toLowerCase()===q.toLowerCase());
+    addHist('radar',m||{name:q,plu:plu||'',price:0,pct:0,store:''})}
   return j!==false;
 }
 function saveViewSheet(){
@@ -738,6 +742,7 @@ let drawerOpen=false;
 function openDeal(id){
   const d=S.deals.find(x=>x.id===id);if(!d)return;
   const s=storeById(d.store);if(!s)return;
+  addHist('view',d);
   const v=verdict(d),inR=S.sel.has(s.id);
   $('#dTitle').textContent=d.name;
   $('#dSub').textContent=(CATS[d.cat]||['🛒','Прочее'])[0]+' '+(CATS[d.cat]||['','Прочее'])[1]+' · PLU '+d.plu;
@@ -1046,6 +1051,7 @@ function reportSheet(d,s){
     const el=$('#et'),t=((el&&el.value)||'').trim();
     if(!t){Snd.play('err');toast('Опиши проблему',{kind:'bad',icon:'✍️'});return}
     closeSheet();Snd.play('add');hapN('success');
+    addHist('report',d);
     await sync('/api/report',{plu:d.plu,store:s.id,text:t},null,null,'Отправлено. Тестировщик проверит полку.')};
 }
 function showDrawer(){$('#scrim').classList.add('on');$('#drawer').classList.add('on');drawerOpen=true;try{TG&&TG.BackButton&&TG.BackButton.show()}catch(e){}}
@@ -1472,6 +1478,7 @@ function renderSet(){
   if(S.loading){p.innerHTML=skeletons(4);return}
   const u=S.user,counts=CATS.map((c,i)=>S.deals.filter(d=>d.cat===i&&d.pct>=S.minPct).length);
   p.innerHTML=netBanner()+
+   '<div class="card" style="margin-bottom:12px"><button class="btn cy bl" id="help">📖 Что умеет бот — инструкция</button></div>'+
    '<div class="card"><div class="sec" style="margin:0 0 10px"><h2>🎚 Порог скидки</h2><span class="ln"></span></div>'+
      '<div class="crow"><label>От</label><input type="range" id="st" min="40" max="99" step="1" value="'+S.minPct+'"><span class="val" id="stv">'+S.minPct+'%</span></div>'+
      '<div class="presets">'+[40,50,60,70,80,90].map(x=>'<button class="pre '+(S.minPct===x?'on':'')+'" data-t="'+x+'">'+x+'%</button>').join('')+'</div>'+
@@ -1529,6 +1536,7 @@ function wireSet(){
     await sync('/api/prefs',{muted:S.user.muted},null,()=>{S.user.muted=was},S.user.muted?'Пуши остановлены':'Пуши возобновлены')};
   $('#ss',p).onclick=()=>{Snd.on=!Snd.on;S.sound=Snd.on;save();renderSet();paintHeader();if(Snd.on)Snd.play('add');hap()};
   $('#reload',p).onclick=()=>reload();
+  $('#help',p).onclick=helpSheet;
   bindCommon(p);
 }
 
@@ -1597,6 +1605,71 @@ function wireMe(link){
   bindCommon(p);
 }
 
+/* ═══ История ═══ */
+const HKEY='skidki.hist';
+let HIST=[];try{HIST=JSON.parse(localStorage.getItem(HKEY)||'[]')}catch(e){HIST=[]}
+let histTab='shop';
+function histSave(){try{localStorage.setItem(HKEY,JSON.stringify(HIST.slice(0,300)))}catch(e){}}
+function addHist(kind,d){
+  if(!d||!d.name)return;
+  const s=storeById(d.store);
+  HIST.unshift({id:'h'+now()+Math.random().toString(36).slice(2,6),ts:now(),kind,name:d.name,plu:d.plu||'',
+    price:d.price||0,pct:d.pct||0,store:d.store||'',addr:s?s.address:'',type:'shop'});
+  if(HIST.length>300)HIST.length=300;
+  histSave();
+}
+const HTYPES=[['shop','🏪 В магазине'],['pickup','📦 Самовывоз'],['delivery','🚚 Доставка']];
+function renderHist(){
+  const p=$('#p-hist');
+  if(S.loading){p.innerHTML=skeletons(4);return}
+  const rows=HIST.filter(h=>h.type===histTab);
+  const kindIco={view:'👁',radar:'🎯',report:'⚠️'};
+  p.innerHTML=netBanner()+
+   '<div class="presets" style="margin:0 0 12px">'+HTYPES.map(t=>'<button class="pre '+(histTab===t[0]?'on':'')+'" data-ht="'+t[0]+'">'+t[1]+'</button>').join('')+'</div>'+
+   '<div class="sec"><h2>История · '+rows.length+'</h2><span class="ln"></span>'+(HIST.length?'<button class="btn sm dg" id="hClr">🗑 Очистить</button>':'')+'</div>'+
+   (rows.length?'<div class="slist">'+rows.map(h=>
+     '<div class="sitem" style="cursor:default">'+
+     '<span class="si" style="background:var(--ink-600)">'+(kindIco[h.kind]||'🕘')+'</span>'+
+     '<span class="sv"><b>'+esc(h.name)+'</b><small>'+rub(h.price)+' · −'+h.pct+'% · '+esc(h.addr||h.store||'')+' · '+ago(h.ts)+'</small></span>'+
+     '<button class="pre" style="padding:6px 9px;font-size:10px;flex:0 0 auto" data-htype="'+h.id+'">'+(HTYPES.find(t=>t[0]===h.type)||HTYPES[0])[1].split(' ')[0]+'</button>'+
+     '<button class="btn sm gh" data-hopen="'+esc(h.plu)+'" style="flex:0 0 auto">Открыть</button></div>').join('')+'</div>'
+    :'<div class="empty"><em>🕘</em><b>Пока пусто</b>Открывай скидки и ставь товары на радар — всё появится здесь. Тип по умолчанию — «В магазине», меняется кнопкой справа.</div>')+
+   '<p class="hint">История хранится на этом устройстве. Три типа: Самовывоз / Магазин / Доставка. По умолчанию — «В магазине».</p>';
+  $$('[data-ht]',p).forEach(b=>b.onclick=()=>{histTab=b.dataset.ht;renderHist();Snd.play('tap')});
+  $$('[data-htype]',p).forEach(b=>b.onclick=()=>{
+    const h=HIST.find(x=>x.id===b.dataset.htype);if(!h)return;
+    const order=['shop','pickup','delivery'];
+    h.type=order[(order.indexOf(h.type)+1)%3];
+    histSave();renderHist();Snd.play('tick')});
+  $$('[data-hopen]',p).forEach(b=>b.onclick=()=>{
+    const d=S.deals.find(x=>x.plu===b.dataset.hopen);
+    if(d)openDeal(d.id);else toast('Этой скидки уже нет в загрузке',{icon:'ℹ️'})});
+  const cl=$('#hClr',p);if(cl)cl.onclick=()=>{const prev=HIST.slice();HIST=[];histSave();renderHist();Snd.play('del');
+    toast('История очищена',{icon:'🗑',undo:()=>{HIST=prev;histSave();renderHist()}})};
+  bindCommon(p);
+}
+
+/* ═══ Инструкция ═══ */
+function helpSheet(){
+  try{localStorage.setItem('skidki.onboarded','1')}catch(e){}
+  const row=(k,v)=>'<div class="kv"><span class="k" style="flex:0 0 auto">'+k+'</span><span class="v" style="max-width:68%;font-weight:600;font-size:11.5px;text-align:right">'+v+'</span></div>';
+  openSheet('<h3>📖 Что умеет «Скидки рядом»</h3><p class="sub">Короткая инструкция — одна минута.</p>'+
+   '<div class="card" style="padding:6px 12px">'+
+   row('🔥 Лента','Скидки 40–99% в Магните и Пятёрочке. Порог — кнопка 🎚 в шапке, из любого раздела.')+
+   row('🗺 Карта','Подложка «Схема». Тап по маркеру → «Показать все скидки» магазина. Город — кнопка 🏙.')+
+   row('🔎 Умный поиск','Название, штрихкод или ссылка. Понимает опечатки; если не понял — покажет всю категорию.')+
+   row('📷 Сканер','Камера или QR-сканер Telegram. Товар ищется в ближайших магазинах твоего радиуса.')+
+   row('🎯 Радар','Следит за товаром и присылает пуш в чат, когда цена падает.')+
+   row('🛡 Антифейк','История цены за 7 дней: честная / проверяется / наценка.')+
+   row('📦 Магнит','У каждого товара кнопки «Остаток» и «Штрихкод».')+
+   row('🕘 История','Три типа: Самовывоз / Магазин / Доставка. По умолчанию — «В магазине».')+
+   row('🔔 Уведомления','Приходят в чат бота. Тихие часы 21:30–06:00.')+
+   row('💳 Подписка','Продлевается в чате бота, оплата СБП. Другу −20% по твоей ссылке.')+
+   '</div>'+
+   '<div class="row" style="margin-top:12px"><button class="btn pri" data-close>Понятно, поехали!</button></div>');
+  Snd.play('add');
+}
+
 /* ═══ Роутер и старт ═══ */
 function go(tab){
   if(S.tab===tab){const p=$('#p-'+tab);if(p)p.scrollTo({top:0,behavior:'smooth'});return}
@@ -1606,7 +1679,7 @@ function go(tab){
   renderCurrent();paintHeader();Snd.play('tap');hap();
 }
 function renderCurrent(){
-  const fn={deals:renderDeals,map:renderMap,radar:renderRadar,set:renderSet,me:renderMe}[S.tab]||renderDeals;
+  const fn={deals:renderDeals,map:renderMap,radar:renderRadar,hist:renderHist,set:renderSet,me:renderMe}[S.tab]||renderDeals;
   fn();
 }
 function renderAll(){renderCurrent();paintHeader()}
@@ -1634,6 +1707,7 @@ addEventListener('keydown',e=>{if(e.key==='Escape'){if(sheetOpen)closeSheet();el
   await reload();
   if(S.sel.size&&S.f.scope!=='mine'){S.f.scope='mine';save();renderAll()}
   if(S.net==='live'&&!S.sel.size)setTimeout(()=>toast('Отметь магазины на карте — скидки посыпятся в чат',{icon:'👋',ms:5200}),700);
+  try{if(S.net==='live'&&!localStorage.getItem('skidki.onboarded'))setTimeout(helpSheet,900)}catch(e){}
   setInterval(()=>{if(S.net==='live'&&!document.hidden&&!drawerOpen&&!sheetOpen)reload()},180000);
 })();
 </script>
