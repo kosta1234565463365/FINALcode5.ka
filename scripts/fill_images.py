@@ -29,7 +29,7 @@ def main() -> None:
     rows = c.execute("""
         WITH mg AS (SELECT p.plu, p.store_id, MAX(p.ts) mts FROM prices p
                     JOIN stores st ON st.store_id=p.store_id
-                    WHERE st.network='mg' GROUP BY p.plu)
+                    WHERE st.network='magnit' GROUP BY p.plu)
         SELECT pr.plu, pr.name, mg.store_id, st.store_type
         FROM products pr JOIN mg ON mg.plu=pr.plu
         JOIN stores st ON st.store_id=mg.store_id
