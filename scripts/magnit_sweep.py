@@ -10,6 +10,7 @@ import time
 import os
 import urllib.parse
 import urllib.request
+import urllib.error
 from datetime import datetime, timezone, timedelta
 
 sys.path.insert(0, "/opt/5ka_bot")
@@ -49,13 +50,22 @@ def tg(text):
         if not tok or not oid:
             return
         data = urllib.parse.urlencode({"chat_id": oid, "text": text}).encode()
-        urllib.request.urlopen(urllib.request.Request(
-            f"https://api.telegram.org/bot{tok}/sendMessage", data=data), timeout=15)
+        for attempt in range(3):
+            try:
+                urllib.request.urlopen(urllib.request.Request(
+                    f"https://api.telegram.org/bot{tok}/sendMessage", data=data), timeout=15)
+                break
+            except urllib.error.HTTPError as e:
+                if e.code == 429 and attempt < 2:
+                    time.sleep(30)
+                    continue
+                raise
     except Exception as e:
         print("tg fail:", e, flush=True)
 
 
 c0 = sqlite3.connect(DB, timeout=60)
+c0.row_factory = sqlite3.Row
 c0.execute("""CREATE TABLE IF NOT EXISTS magnit_sweep (
     store_id TEXT PRIMARY KEY, ok INTEGER, items INTEGER, ts INTEGER, err TEXT DEFAULT '')""")
 c0.commit()
