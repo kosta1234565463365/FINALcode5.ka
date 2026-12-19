@@ -5,9 +5,31 @@ import random
 import sqlite3
 import sys
 import time
+import os
+import urllib.parse
+import urllib.request
 
 sys.path.insert(0, "/opt/5ka_bot")
 import magnit_api as m
+
+
+def tg(text):
+    try:
+        env = {}
+        for line in open("/opt/5ka_bot/.env", encoding="utf-8"):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                env.setdefault(k.strip(), v.strip())
+        tok = env.get("BOT_TOKEN") or os.getenv("BOT_TOKEN")
+        oid = env.get("OWNER_ID") or os.getenv("OWNER_ID")
+        if not tok or not oid:
+            return
+        data = urllib.parse.urlencode({"chat_id": oid, "text": text}).encode()
+        urllib.request.urlopen(urllib.request.Request(
+            f"https://api.telegram.org/bot{tok}/sendMessage", data=data), timeout=15)
+    except Exception as e:
+        print("tg fail:", e, flush=True)
 
 DB = "/opt/5ka_bot/5ka_data.db"
 c = sqlite3.connect(DB, timeout=60)
@@ -67,4 +89,6 @@ fails = [r["store_id"] for r in c.execute("SELECT store_id FROM magnit_sweep WHE
 with open("/opt/5ka_bot/magnit_sweep_fails.txt", "w") as f:
     f.write("\n".join(fails))
 print(f"=== SWEEP итог прогона: ok={ok} fail={fail} | всего ok={cum_ok} fail={cum_fail} ===", flush=True)
+tg(f"✅ Sweep Магнита завершён: ответили {cum_ok} из {total_all}, отказов {cum_fail}. "
+   f"Список отказов: /opt/5ka_bot/magnit_sweep_fails.txt")
 c.close()
