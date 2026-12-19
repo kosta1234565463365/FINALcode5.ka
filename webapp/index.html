@@ -1929,6 +1929,11 @@ addEventListener('keydown',e=>{if(e.key==='Escape'){if(sheetOpen)closeSheet();el
   if(S.net==='live'&&!S.sel.size)setTimeout(()=>toast('Отметь магазины на карте — скидки посыпятся в чат',{icon:'👋',ms:5200}),700);
   try{if(S.net==='live'&&!localStorage.getItem('skidki.onboarded'))setTimeout(helpSheet,900)}catch(e){}
   setInterval(()=>{if(S.net==='live'&&!document.hidden&&!drawerOpen&&!sheetOpen)reload()},180000);
+  // авто-переподключение после сбоя: баннер «Нет связи» не должен залипать до ручного «Повторить»
+  const needRetry=()=>S.net==='error'||(S.net==='demo'&&S.err&&!!(window.TG&&TG.initData));
+  setInterval(()=>{if(!document.hidden&&needRetry())reload()},30000);
+  addEventListener('online',()=>{if(needRetry())reload()});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&needRetry())reload()});
 })();
 </script>
 </body>
