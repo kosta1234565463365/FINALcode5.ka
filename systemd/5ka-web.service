@@ -8,7 +8,7 @@ User=root
 WorkingDirectory=/opt/5ka_bot
 Environment=DB_PATH=/opt/5ka_bot/5ka_data.db
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/opt/5ka_bot/venv/bin/python -m uvicorn webapp.api:app --host 127.0.0.1 --port 8088 --workers 1 --no-access-log
+ExecStart=/opt/5ka_bot/venv/bin/python -m uvicorn webapp.api:app --host 127.0.0.1 --port 8088 --workers 2 --no-access-log
 Restart=always
 RestartSec=4
 MemoryMax=280M
