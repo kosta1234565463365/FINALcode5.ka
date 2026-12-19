@@ -185,6 +185,10 @@ if els:
             time.sleep(1.2)
             continue
         a = r.get("address") or {}
+        if a.get("state") not in ("Москва", "Московская область"):
+            log("SKIP-ZONE", sid, "|", a.get("state"), "|", a.get("city") or a.get("town") or "")
+            time.sleep(1.2)
+            continue
         city = a.get("city") or a.get("town") or a.get("village") or a.get("municipality") or "Москва"
         road = a.get("road") or ""
         house = a.get("house_number") or ""
