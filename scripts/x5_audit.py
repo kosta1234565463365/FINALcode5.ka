@@ -29,9 +29,15 @@ def hav(lon1, lat1, lon2, lat2):
 
 def overpass(q, timeout=200):
     data = urllib.parse.urlencode({"data": q}).encode()
-    req = urllib.request.Request("https://overpass-api.de/api/interpreter", data=data, headers=UA)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.load(r)
+    for attempt in range(4):
+        try:
+            req = urllib.request.Request("https://overpass-api.de/api/interpreter", data=data, headers=UA)
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.load(r)
+        except Exception as e:
+            log("overpass fail", attempt + 1, type(e).__name__, e)
+            time.sleep(30 * (attempt + 1))
+    raise SystemExit("ERROR: overpass недоступен после 4 попыток")
 
 
 def reverse(lat, lon):
@@ -95,6 +101,20 @@ def near(lat, lon, km=0.06):
     return [e for e in out if hav(lon, lat, e["lon"], e["lat"]) <= km]
 
 
+db_idx = {}
+for s in live:
+    db_idx.setdefault(cell(s["lat"], s["lon"]), []).append(s)
+
+
+def near_db(lat, lon, km=0.06):
+    la, lo = cell(lat, lon)
+    out = []
+    for i in (-1, 0, 1):
+        for j in (-1, 0, 1):
+            out.extend(db_idx.get((round(la + i * 0.01, 2), round(lo + j * 0.01, 2)), []))
+    return [s for s in out if hav(lon, lat, s["lon"], s["lat"]) <= km]
+
+
 live_by_id = {}
 for e in els:
     pref = {"node": "OSM", "way": "OSMW", "relation": "OSMR"}[e["type"]]
@@ -153,7 +173,7 @@ if els:
         sid = pref + str(e["id"])
         if sid in known or dead_tags(e["tags"]) or not is_py(e["tags"]):
             continue
-        if near(e["lat"], e["lon"]):
+        if near_db(e["lat"], e["lon"]):
             continue
         if added >= 500:
             log("WARN: новых >500 — остаток пропущен")

@@ -237,7 +237,10 @@ def status_maintenance(f):
                 if not f.ping_store(s["store_id"]):
                     db.set_store_status(s["store_id"], "alarm", "system", None, "ожидающий: нет ответа на пинг")
     for s in _x5(db.stores_by_status("alarm")):
-        f.ping_store(s["store_id"])
+        if f.ping_store(s["store_id"]):
+            back = s["prev_status"] if s["prev_status"] in ("active", "expected") else "expected"
+            db.set_store_status(s["store_id"], back, "system", None, "пинг успешен — alarm снят")
+            continue
         c = db.get_conn()
         n = c.execute("""SELECT COUNT(*) c FROM store_status_history
             WHERE store_id=? AND to_status='alarm' AND ts>=?""",
