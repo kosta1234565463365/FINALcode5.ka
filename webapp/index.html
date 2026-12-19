@@ -1336,6 +1336,7 @@ function useGeo(){
 }
 const TILES={scheme:['https://core-renderer-tiles.maps.yandex.net/tiles?l=map&x={x}&y={y}&z={z}&scale=1&lang=ru_RU','© Яндекс']};
 let mkLayer=null;
+let fetchedBoxes=[];
 function initMap(dealCnt){
   const host=$('#map');if(!host)return;
   if(typeof L==='undefined'){host.innerHTML='<div class="mapfail"><div><div style="font-size:38px;margin-bottom:8px">🗺</div><b style="color:var(--dim)">Карта не загрузилась</b><br>Список точек ниже работает полностью.</div></div>';return}
@@ -1358,7 +1359,8 @@ function initMap(dealCnt){
   mapFilterKey=mapStateKey();
   mkLayer=L.layerGroup().addTo(mapObj);
   refreshMapMarkers();
-  let mt;mapObj.on('moveend zoomend',()=>{clearTimeout(mt);mt=setTimeout(refreshMapMarkers,250)});
+  ensureBoxStores();
+  let mt;mapObj.on('moveend zoomend',()=>{clearTimeout(mt);mt=setTimeout(()=>{refreshMapMarkers();ensureBoxStores()},250)});
   setTimeout(()=>{try{mapObj.invalidateSize()}catch(e){}},240);
 }
 function refreshMapMarkers(){
@@ -1367,7 +1369,7 @@ function refreshMapMarkers(){
   const b=mapObj.getBounds().pad(.25);
   let added=0;
   for(const s of S.stores){
-    if(added>=250)break;
+    if(added>=600)break;
     if(!inRadius(s))continue;
     if(!b.contains([s.lat,s.lon]))continue;
     const on=S.sel.has(s.id);
@@ -1384,6 +1386,19 @@ function refreshMapMarkers(){
       '<button class="btn sm '+(onNow?'dg':'gh')+'" style="margin-top:8px;width:100%" onclick="window.__tg(\''+esc(s.id)+'\')">'+(onNow?'➖ Убрать из моих':'➕ В мои')+'</button>'});
     mk.addTo(mkLayer);markers[s.id]=mk;added++;
   }
+}
+// bootstrap шлёт лишь ближайшие 900 магазинов — карта догружает видимые точки сама
+async function ensureBoxStores(){
+  if(!mapObj||!Net.live)return;
+  const b=mapObj.getBounds().pad(.25);
+  if(fetchedBoxes.some(fb=>fb.contains(b)))return;
+  try{
+    const j=await Net.req('/api/stores?s='+b.getSouth()+'&w='+b.getWest()+'&n='+b.getNorth()+'&e='+b.getEast()+'&limit=900',{timeout:12000});
+    const have=new Set(S.stores.map(s=>s.id));let add=0;
+    for(const s of (j.stores||[])){if(!have.has(s.id)){S.stores.push(s);have.add(s.id);add++}}
+    fetchedBoxes.push(b);if(fetchedBoxes.length>40)fetchedBoxes.shift();
+    if(add)refreshMapMarkers();
+  }catch(e){}
 }
 function paintMarkerSel(){
   if(!mapObj)return;
@@ -1475,7 +1490,7 @@ function refreshDMapMarkers(){
   dmLayer.clearLayers();dmMarkers={};
   const b=dmObj.getBounds().pad(.25);let added=0;
   for(const sid in dmByStore){
-    if(added>=250)break;
+    if(added>=600)break;
     const s=storeById(sid);if(!s||!inRadius(s)||!b.contains([s.lat,s.lon]))continue;
     const mk=L.marker([s.lat,s.lon],{icon:L.divIcon({className:'',
       html:'<div class="mk '+s.chain+' sel"><i style="font-size:10px">'+dmByStore[sid].length+'</i></div>',
