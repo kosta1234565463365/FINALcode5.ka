@@ -255,7 +255,7 @@ def scan_store(code, stype, until_pct, max_pages):
     out, seen, offset, pages = [], set(), 0, 0
     while pages < max_pages and RUN:
         res = m.catalog(code, offset=offset, sort="discount", order="desc",
-                        only_discount=True, store_type=stype)
+                        only_discount=True, store_type=stype, strict=True)
         items, pg = res["items"], res["pagination"]
         pages += 1
         if not items:
@@ -356,12 +356,10 @@ def update_status(c, code, n_items, prev_es, now):
         c.execute("UPDATE stores SET last_ping=? WHERE store_id=?", (now, code))
         return cur
     if n_items == 0:
-        es = prev_es + 1
-        st = "broken" if es >= EMPTY_BROKEN else ("alarm" if es >= EMPTY_ALARM else "expected")
-        c.execute("""UPDATE stores SET empty_streak=?, status=?, last_ping=?,
-                            last_seen_at=?, last_error=? WHERE store_id=?""",
-                  (es, st, now, now, f"пусто {es} раз", code))
-        return st
+        # HTTP 200 без акционных товаров — магазин жив, просто нет акций сейчас
+        c.execute("""UPDATE stores SET empty_streak=0, status='active', last_ping=?,
+                            last_seen_at=?, last_error='' WHERE store_id=?""", (now, now, code))
+        return "active"
     c.execute("""UPDATE stores SET empty_streak=0, status='active', last_ping=?,
                         last_seen_at=?, last_error='' WHERE store_id=?""", (now, now, code))
     return "active"

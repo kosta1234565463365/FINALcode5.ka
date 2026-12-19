@@ -304,7 +304,7 @@ def offers(term, stores, limit=MAX_LIMIT):
 
 
 def catalog(code, limit=MAX_LIMIT, offset=0, sort="discount", order="desc",
-            only_discount=True, term=None, store_type="MM"):
+            only_discount=True, term=None, store_type="MM", strict=False):
     body = {
         "pagination": {"limit": max(1, min(int(limit), MAX_LIMIT)), "offset": int(offset)},
         "sort": {"type": sort if sort in SORTS else "discount", "order": order},
@@ -317,6 +317,8 @@ def catalog(code, limit=MAX_LIMIT, offset=0, sort="discount", order="desc",
         body["term"] = term
     st, js = _request("POST", "/v2/goods/search", body=body)
     if st != 200 or not isinstance(js, dict):
+        if strict:
+            raise RuntimeError(f"magnit catalog HTTP {st} store={code}")
         return {"items": [], "pagination": {}}
     items = [_norm_item(i, fallback_code=str(code))
              for i in (js.get("items") or []) if isinstance(i, dict)]

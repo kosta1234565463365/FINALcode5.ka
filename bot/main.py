@@ -37,6 +37,10 @@ def load_env() -> None:
 async def _critical_loop(bot):
     while True:
         try:
+            h = datetime.now(cfg.MSK).hour
+            if h >= 23 or h < 8:
+                await asyncio.sleep(60)
+                continue
             for a in db.due_critical_alerts():
                 await bot.send_message(cfg.owner_id(), f"🚨 ОЧЕНЬ СРОЧНО!\n{a['text']}",
                                        reply_markup=kb.alert_kb(a["id"], a["store_id"]))

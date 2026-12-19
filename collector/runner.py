@@ -402,10 +402,14 @@ def main():
                 bm.ensure_ready()
                 total = point_pass(f) if n == 2 else full_pass(f, bm)
                 if n != 2:
-                    empty_streak = empty_streak + 1 if not total else 0
-                    if empty_streak >= WATCHDOG_EMPTY:
-                        db.add_alert("🛍 WATCHDOG: 3 пустых прохода парсера подряд!", "critical", critical=1)
+                    if total:
                         empty_streak = 0
+                    elif not f._blocked():
+                        # пустая волна во время кулдауна сети — не вина парсера
+                        empty_streak += 1
+                        if empty_streak >= WATCHDOG_EMPTY:
+                            db.add_alert("🛍 WATCHDOG: 3 пустых прохода парсера подряд!", "warn",
+                                         repeat_group="watchdog_empty_pass")
                 cnt = notify.build_notifications()
                 logger.info(f"[Runner] уведомлений поставлено: {cnt}")
             except Exception as e:
