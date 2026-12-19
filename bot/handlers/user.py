@@ -10,7 +10,7 @@ from core import db, tasks
 from core import config as cfg
 from core.notify import _classify
 from bot import keyboards as kb, cards, fsm
-from bot.handlers.start import _panel, show_main, _buy, role_of
+from bot.handlers.start import _panel, show_main, role_of
 
 router = Router()
 CAT_NAMES = [c.split(" ", 1)[1] for c in kb.CATS]
@@ -386,41 +386,17 @@ async def st_deleted(cb: CallbackQuery):
     db.del_user_store(cb.from_user.id, cb.data.split(":")[2]); db.mark_stores_change(cb.from_user.id)
     await cb.answer("Магазин убран ❌", show_alert=True); await stores(cb)
 
-# ---------- 💎 подписка / 🎁 реферал ----------
-@router.callback_query(F.data == "user:subs")
-async def subs(cb: CallbackQuery):
-    u = db.get_user(cb.from_user.id); now = db.now_ts()
-    if (u["active_until"] or 0) > now and u["tariff_id"]:
-        c = db.get_conn(); t = c.execute("SELECT name FROM tariffs WHERE id=?", (u["tariff_id"],)).fetchone(); c.close()
-        days = (u["active_until"] - now) // 86400
-        txt = cards.subscription_card(t["name"] if t else "—", u["active_until"], days)
-    else:
-        txt = "💎 МОЯ ПОДПИСКА\n📅 Статус: 🔴 не активна.\nВыбери тариф, чтобы включить скидки."
-    await cb.message.edit_text(txt, reply_markup=kb._kb([("💳 Продлить подписку", "user:renew"), ("🔙 Назад", "main:back")]))
-    await cb.answer()
-
-@router.callback_query(F.data == "user:renew")
-async def renew(cb: CallbackQuery):
-    c = db.get_conn(); rows = c.execute("SELECT * FROM tariffs WHERE is_active=1 ORDER BY price_rub").fetchall(); c.close()
-    await cb.message.edit_text("💳 Выберите тариф:", reply_markup=kb._kb(
-        [(f"{r['name']} — {r['price_rub']}₽ / {r['duration_days']} дн.", f"user:buy:{r['id']}") for r in rows] + [("🔙 Назад", "user:subs")]))
-    await cb.answer()
-
-@router.callback_query(F.data.startswith("user:buy:"))
-async def buy(cb: CallbackQuery):
-    await _buy(cb.bot, cb.from_user.id, int(cb.data.split(":")[2])); await cb.answer()
-
+# ---------- 🎁 приглашение друга ----------
 @router.callback_query(F.data == "user:ref")
 async def ref(cb: CallbackQuery):
     uid = cb.from_user.id
     c = db.get_conn()
     clicks = c.execute("SELECT COUNT(*) c FROM referrals WHERE referrer_id=?", (uid,)).fetchone()["c"]
-    paid = c.execute("""SELECT COUNT(*) c FROM referrals r JOIN users u ON u.user_id=r.referred_id
-        WHERE r.referrer_id=? AND u.active_until>?""", (uid, db.now_ts())).fetchone()["c"]
-    bonus = c.execute("SELECT COALESCE(SUM(bonus_rub),0) s FROM referrals WHERE referrer_id=? AND bonus_granted_at IS NOT NULL", (uid,)).fetchone()["s"]
     c.close()
     me = await cb.bot.get_me()
-    await cb.message.edit_text(cards.referral_card(f"https://t.me/{me.username}?start=ref_{uid}", clicks, paid, bonus),
+    await cb.message.edit_text(f"🎁 ПРИГЛАСИ ДРУГА\nБот бесплатный — поделись ссылкой, и друг сразу получит скидки у дома.\n"
+                               f"🔗 https://t.me/{me.username}?start=ref_{uid}\n"
+                               f"Перешло друзей: {clicks}",
                                reply_markup=kb._kb([("📤 Переслать приглашение другу", "user:refsend"), ("🔙 Назад", "main:back")]))
     await cb.answer()
 
@@ -428,8 +404,8 @@ async def ref(cb: CallbackQuery):
 async def refsend(cb: CallbackQuery):
     uid = cb.from_user.id
     me = await cb.bot.get_me()
-    await cb.message.answer(f"👇 Перешли это сообщение другу:\n\nЛови доступ к закрытому боту со скидками 50–80% в Пятёрочке, "
-                            f"Магните и Дикси у нашего дома — по моей ссылке скидка 20% на первый месяц!\n"
+    await cb.message.answer(f"👇 Перешли это сообщение другу:\n\nБесплатный бот со скидками 50–80% в Пятёрочке "
+                            f"и Магните у нашего дома — укажи город и получай скидки первым:\n"
                             f"https://t.me/{me.username}?start=ref_{uid}")
     await cb.answer()
 

@@ -189,21 +189,6 @@ async def cfg_cat_toggle(cb: CallbackQuery):
     audit.log(cb.from_user.id, "client_cats", "user", t["user_id"], after={"cats": ",".join(raw or ["!"])})
     await cb.answer(); await cfg_cat(cb)
 
-@router.callback_query(F.data.startswith("op:comp:"))
-async def comp(cb: CallbackQuery):
-    tid = int(cb.data.split(":")[2])
-    st = db.get_staff(cb.from_user.id)
-    if st and st["comp_used"] >= cfg.COMP_PER_SHIFT:
-        await cb.answer(f"Лимит: {cfg.COMP_PER_SHIFT} компенсации за смену", show_alert=True); return
-    t = db.get_ticket(tid); u = db.get_user(t["user_id"])
-    base = max(u["active_until"] or 0, db.now_ts())
-    db.set_user_field(t["user_id"], "active_until", base + 3 * 86400)
-    c = db.get_conn(); c.execute("UPDATE staff SET comp_used=comp_used+1 WHERE user_id=?", (cb.from_user.id,)); c.commit(); c.close()
-    audit.log(cb.from_user.id, "compensation_3d", "ticket", tid)
-    db.add_alert(f"➕ Компенсация +3 дня: оператор {cb.from_user.full_name}, тикет #{tid}", "info")
-    await cb.bot.send_message(t["user_id"], "🎁 Поддержка начислила вам +3 дня подписки бесплатно!")
-    await cb.answer("✅ +3 дня начислено", show_alert=True)
-
 @router.callback_query(F.data.startswith("op:close:"))
 async def close(cb: CallbackQuery):
     tid = int(cb.data.split(":")[2])

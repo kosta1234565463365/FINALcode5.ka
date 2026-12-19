@@ -94,19 +94,11 @@ def error_line(num, city, district, addr, code, indicator, name):
 
 def ticket_card(t, u, messages):
     head = (f"🎫 ТИКЕТ #{t['id']} | {esc(u['full_name'] or u['username'])} (@{esc(u['username'])})\n"
-            f"📊 Тариф: {'Активен' if (u['active_until'] or 0) > 0 else 'нет'} | Порог: {u['seeker_pct'] or u['threshold_pct']}%\n"
+            f"🆓 Доступ: бесплатный | Порог: {u['seeker_pct'] or u['threshold_pct']}%\n"
             f"💬 История переписки:")
     body = "\n".join(f"{'👤 Пользователь' if m['sender_type'] == 'user' else '🎧 ОПЕРАТОР'} "
                      f"({datetime.fromtimestamp(m['ts'], MSK).strftime('%H:%M')}):\n{esc(m['text'])}" for m in messages)
     return head + "\n" + (body or "—")
-
-def subscription_card(tariff_name, until_ts, days_left):
-    until = datetime.fromtimestamp(until_ts, MSK).strftime("%d.%m.%Y")
-    return f"💎 МОЯ ПОДПИСКА\n📋 Текущий тариф: {esc(tariff_name)}\n📅 Статус: 🟢 Активна до {until} (осталось {days_left} дн.)"
-
-def referral_card(link, clicks, paid, bonus):
-    return (f"Приглашай друзей и забирай бонус!\n🔗 {link}\n"
-            f"Перешло друзей: {clicks}\nОплатили: {paid}\nПолучено бонусов: +{bonus} ₽ на баланс")
 
 def watchdog_card(price=0, base=0, stock=0):
     pct = round((1 - price / base) * 100) if base else 0

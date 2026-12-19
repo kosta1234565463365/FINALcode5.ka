@@ -19,10 +19,10 @@ def main_menu(role, on_shift=False, muted=False, unread=0, back=False):
     if role == "owner":
         return _kb([("📊 Статистика", "stats:main"), (f"🔔 Мои уведомления({unread})", "owner:alerts"),
                     ("🎛 Фильтры", "filt:main"), ("❌ Сбросить фильтры", "filt:reset"),
-                    ("⚙️ Настройка тарифов", "tar:list"), ("🔑 Доступы", "access:main"),
+                    ("🔑 Доступы", "access:main"),
                     ("👥 Контроль команды", "team:main"), ("🏪 Управление магазинами", "stores:main"),
                     ("🌊 Массовые скидки", "mass:list"), ("✏️ Переделать текст", "txt:list"),
-                    ("💼 Бухгалтерия", "acc:main"), ("🔄 Смена роли", "owner:switch"),
+                    ("🔄 Смена роли", "owner:switch"),
                     ("🎛 Симуляторы", "sim:main"), ("🧪 Тестирование", "test:main"),
                     ("📡 Массовый прозвон", "call:main"), ("⚙️ Програмирование", "prog:main")], 2)
     if role == "admin":
@@ -38,7 +38,7 @@ def main_menu(role, on_shift=False, muted=False, unread=0, back=False):
         return _kb(b)
     if role == "operator":
         b = [("📥 Открытые обращения", "op:open"), ("🗂 Архив обращений (Поиск)", "op:archive"),
-             ("📖 Шаблоны ответов", "op:templates"), ("📋 Актуальные Тарифы", "op:tariffs"),
+             ("📖 Шаблоны ответов", "op:templates"),
              ("🟢 На смене" if not on_shift else "🔴 Не на смене", "op:shift")]
         if back: b.append(("🔄 Сменить роль обратно", "owner:back"))
         return _kb(b)
@@ -46,7 +46,7 @@ def main_menu(role, on_shift=False, muted=False, unread=0, back=False):
         return _kb([("💼 Бухгалтерия", "acc:main")])
     return _kb([("🧭 Искатель скидок", "user:seeker"), ("🎯 Радар", "user:radar"),
                 ("🔥 Актуальные скидки", "user:actual"), ("🌆 Скидки в городе", "user:city"), ("🏪 Выбрать магазины", "user:stores"),
-                ("💎 Моя подписка", "user:subs"), ("🎁 Бонус за друга", "user:ref"),
+                ("📍 Мой город и гео", "user:geo"), ("🎁 Пригласить друга", "user:ref"),
                 ("🆘 Поддержка", "user:help"),
                 ("🔔 Возобновить уведомления" if muted else "🔕 Остановить уведомления", "user:mute")])
 
@@ -123,7 +123,7 @@ def promo_kb(): return _kb([("Нет акций", "tester:promo:0"), ("Нужн�
                             ("% от 3шт", "tester:promo:5"), ("% от 4шт", "tester:promo:6")], 2)
 def finish_kb(): return _kb([("🏁 Завершить проверку", "tester:finish"), ("🔙 Назад", "test:list")])
 def ticket_kb(tid): return _kb([("✍️ Ответить", f"op:reply:{tid}"), ("⚙️ Настройки клиента", f"op:cfg:{tid}"),
-                                ("+3 дня", f"op:comp:{tid}"), ("✅ Закрыть тикет", f"op:close:{tid}")], 2)
+                                ("✅ Закрыть тикет", f"op:close:{tid}")], 2)
 def stars_kb(tid): return _kb([(f"{'⭐' * i}", f"op:rate:{tid}:{i}") for i in range(1, 6)] + [("⏭ Пропустить", f"op:rate:{tid}:0")], 5)
 def acc_kb(owner):
     b = [("🧾 Чеки и «Мой налог»", "acc:receipts"), ("↩️ Возврат", "acc:refunds"),

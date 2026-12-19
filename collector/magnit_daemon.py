@@ -187,6 +187,8 @@ def covered_cities(c):
     cities = {r["city"] for r in c.execute(
         """SELECT DISTINCT s.city FROM user_stores us JOIN stores s ON s.store_id=us.store_id
            WHERE COALESCE(s.city,'')!=''""")}
+    cities |= {r["city"] for r in c.execute(
+        "SELECT DISTINCT city FROM users WHERE COALESCE(city,'')!=''")}
     geos = c.execute("SELECT v FROM settings WHERE k LIKE 'ugeo:%'").fetchall()
     if geos:
         stores = c.execute("""SELECT city, lat, lon FROM stores
@@ -237,16 +239,25 @@ def next_round_after(base_ts):
     return min(cands) if cands else None
 
 
-def wait_round(last_end):
+def wait_round(last_end, c=None):
     """Ждём ближайший слот обхода после завершения предыдущего круга.
     Если обход длился дольше 3 часов и слот уже прошёл — стартуем сразу,
-    обходы не наслаиваются. При старте демона догоняем последний прошедший слот."""
+    обходы не наслаиваются. При старте демона догоняем последний прошедший слот.
+    magnit_kick_ts (новый город/гео пользователя) запускает обход немедленно."""
     base = last_end if last_end else time.time() - 3 * 3600
     nxt = next_round_after(base)
     if nxt and nxt > time.time():
         log(f"следующий обход в {datetime.fromtimestamp(nxt, MSK).strftime('%H:%M')} "
             f"(через {int((nxt - time.time()) // 60)} мин)")
     while RUN and nxt and time.time() < nxt:
+        if c is not None:
+            try:
+                kick = int(c.execute("SELECT v FROM settings WHERE k='magnit_kick_ts'").fetchone()["v"] or 0)
+            except Exception:
+                kick = 0
+            if kick > base:
+                log("kick: новый город/гео пользователя — обход сейчас")
+                return time.time()
         time.sleep(min(30, max(1, nxt - time.time())))
     return nxt
 
@@ -450,7 +461,7 @@ def main():
     last_end = 0.0
     deep = deep_pairs(c)
     while RUN:
-        slot = wait_round(last_end)
+        slot = wait_round(last_end, c)
         if not RUN:
             break
         cities = covered_cities(c) if not a.city else None

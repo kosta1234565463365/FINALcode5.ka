@@ -145,12 +145,45 @@ def _interleave(buckets):
     return out
 
 
+def _km(lat1, lon1, lat2, lon2):
+    from math import radians, sin, cos, asin, sqrt
+    p1, p2 = radians(lat1), radians(lat2)
+    dp, dl = radians(lat2 - lat1), radians(lon2 - lon1)
+    h = sin(dp / 2) ** 2 + cos(p1) * cos(p2) * sin(dl / 2) ** 2
+    return 2 * 6371.0 * asin(sqrt(h))
+
+
+def _radius_of(conn, uid):
+    try:
+        v = int(db.sget(f"uradius:{uid}", "3") or 3)
+    except (TypeError, ValueError):
+        v = 3
+    return min(5, max(1, v))
+
+
+def _user_point(conn, u):
+    g = db.sget(f"ugeo:{u['user_id']}", "")
+    if g:
+        try:
+            lon, lat = map(float, g.split(","))
+            return lat, lon
+        except Exception:
+            pass
+    city = (u["city"] or "").strip()
+    if city:
+        r = conn.execute("SELECT AVG(lat) la, AVG(lon) lo FROM stores WHERE city=? AND lat IS NOT NULL",
+                         (city,)).fetchone()
+        if r and r["la"] is not None:
+            return r["la"], r["lo"]
+    return None
+
+
 def build_notifications(dry=False) -> int:
     hour = _hour()
     wave = "normal"
     cap = _cap()
     conn = db.get_conn()
-    users = conn.execute("SELECT * FROM users WHERE role='user' AND active_until>?", (db.now_ts(),)).fetchall()
+    users = conn.execute("SELECT * FROM users WHERE role='user'").fetchall()
     added = 0
     for u in users:
         uid = u["user_id"]
@@ -162,6 +195,13 @@ def build_notifications(dry=False) -> int:
             "SELECT store_id FROM user_stores WHERE user_id=?", (uid,))]
         if not sids:
             continue
+        point = _user_point(conn, u)
+        radius = _radius_of(conn, uid)
+        coords = {}
+        if point:
+            ph = ",".join("?" * len(sids))
+            coords = {r["store_id"]: (r["lat"], r["lon"]) for r in conn.execute(
+                f"SELECT store_id,lat,lon FROM stores WHERE store_id IN ({ph})", tuple(sids))}
         since = db.now_ts() - LOOKBACK_S
         per_net = max(cap * 4, 120)
         buckets = []
@@ -173,6 +213,10 @@ def build_notifications(dry=False) -> int:
         for r in rows:
             if mine >= cap:
                 break
+            if point:
+                ll = coords.get(r["store_id"])
+                if ll and ll[0] is not None and _km(point[0], point[1], ll[0], ll[1]) > radius:
+                    continue
             name, cat = r["name"] or "", r["category_name"] or ""
             if _stop_hit(stop, name):
                 continue

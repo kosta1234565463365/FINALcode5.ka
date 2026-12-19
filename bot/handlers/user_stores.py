@@ -99,14 +99,7 @@ def _paid_ids(uid):
 
 
 def _limit(uid):
-    u = db.get_user(uid)
-    if u and u["tariff_id"]:
-        c = db.get_conn()
-        t = c.execute("SELECT max_stores FROM tariffs WHERE id=?", (u["tariff_id"],)).fetchone()
-        c.close()
-        if t and t["max_stores"]:
-            return int(t["max_stores"])
-    return 10
+    return 9999
 
 
 def _city(uid):
@@ -293,7 +286,7 @@ async def my_stores(cb: CallbackQuery, state: FSMContext):
     if _dead:
         txt += "⏳ Ещё " + str(_dead) + " точ. ждёт подтверждения кода — слоты не занимают.\n"
     txt += "\n".join("• " + r["address"] for r in rows) if rows else "Пока нет ни одного — добавь хотя бы один."
-    txt += "\n\n➕ Добавлять можно свободно (до лимита тарифа).\n➖ Убирать — 1 раз в 24 часа."
+    txt += "\n\n➕ Добавлять можно свободно — доступ бесплатный.\n➖ Убирать — 1 раз в 24 часа."
     b = [("➕ Добавить из списка", "user:st:add"), ("📍 Рядом со мной", "user:stgeo"),
          ("🔗 По ссылке или адресу", "user:stlink")]
     if rows:
@@ -310,7 +303,7 @@ async def st_add(cb: CallbackQuery, state: FSMContext):
     await state.clear()
     uid = cb.from_user.id
     if len(_paid_ids(uid)) >= _limit(uid):
-        await cb.message.edit_text("Достигнут лимит тарифа: " + str(_limit(uid)) + " магазинов.\nУбери один, чтобы добавить новый.",
+        await cb.message.edit_text("Достигнут лимит магазинов: " + str(_limit(uid)) + ".\nУбери один, чтобы добавить новый.",
                                    reply_markup=_tools())
         return
     city = _city(uid)
@@ -466,7 +459,7 @@ async def st_added(cb: CallbackQuery, state: FSMContext):
     if sid in _ids(uid):
         return
     if len(_paid_ids(uid)) >= _limit(uid):
-        await cb.message.answer("Лимит тарифа: " + str(_limit(uid)) + " магазинов.", reply_markup=kb.back("user:stores"))
+        await cb.message.answer("Лимит магазинов: " + str(_limit(uid)) + ".", reply_markup=kb.back("user:stores"))
         return
     s = db.get_store(sid)
     if not s:

@@ -205,16 +205,20 @@ def role_of(c: sqlite3.Connection, uid: int) -> str:
 
 
 def tariff_of(c: sqlite3.Connection, u: sqlite3.Row) -> dict:
-    t = None
-    if u and u["tariff_id"]:
-        t = c.execute("SELECT * FROM tariffs WHERE id=?", (u["tariff_id"],)).fetchone()
-    if not t:
-        t = c.execute("SELECT * FROM tariffs WHERE is_active=1 ORDER BY price_rub LIMIT 1").fetchone()
-    return {
-        "name": t["name"] if t else "🥉 Базовый",
-        "maxStores": int(t["max_stores"]) if t else 15,
-        "maxRadars": int(t["max_radars"]) if t else 5,
-    }
+    # сервис полностью бесплатный: лимитов по тарифам больше нет
+    return {"name": "🆓 Бесплатный", "maxStores": 9999, "maxRadars": 9999}
+
+
+def _user_point(c: sqlite3.Connection, uid: int, u: sqlite3.Row, geo: Optional[dict]):
+    if geo:
+        return geo["lat"], geo["lon"]
+    city = ((u["city"] if u else "") or "").strip()
+    if city:
+        r = c.execute("SELECT AVG(lat) la, AVG(lon) lo FROM stores WHERE city=? AND lat IS NOT NULL",
+                      (city,)).fetchone()
+        if r and r["la"] is not None:
+            return r["la"], r["lo"]
+    return None
 
 
 # ─────────────────────── преобразования ───────────────────────
@@ -271,9 +275,10 @@ def geo_of(c: sqlite3.Connection, uid: int) -> Optional[dict]:
 
 def radius_of(c: sqlite3.Connection, uid: int) -> int:
     try:
-        return int(sget(c, f"uradius:{uid}", "3"))
+        v = int(sget(c, f"uradius:{uid}", "3"))
     except ValueError:
-        return 3
+        v = 3
+    return min(5, max(1, v))
 
 
 def views_of(c: sqlite3.Connection, uid: int) -> list:
@@ -410,7 +415,7 @@ def radar_of(c: sqlite3.Connection, uid: int) -> list[dict]:
 
 # ─────────────────────────── модели ───────────────────────────
 class Prefs(BaseModel):
-    radius: Optional[int] = Field(None, ge=0, le=50)
+    radius: Optional[int] = Field(None, ge=1, le=5)
     lat: Optional[float] = None
     lon: Optional[float] = None
     threshold: Optional[int] = Field(None, ge=40, le=99)
@@ -523,7 +528,7 @@ def bootstrap(ctx: dict = Depends(auth)):
                 "name": u["full_name"] or u["username"] or "Пользователь",
                 "role": role_of(c, uid),
                 "tariff": tar["name"], "maxStores": tar["maxStores"], "maxRadars": tar["maxRadars"],
-                "until": until * 1000, "active": until > now(),
+                "until": until * 1000, "active": True,
                 "seeker": max(40, int(u["seeker_pct"] or u["threshold_pct"] or 50)),
                 "radarPct": int(u["radar_pct"] or 5),
                 "radius": radius, "geo": geo, "cats": cats_of(u),
@@ -651,7 +656,7 @@ def store_select(s: StoreSel, ctx: dict = Depends(auth)):
         ensure(c)
         u = touch_user(c, ctx)
         tar = tariff_of(c, u)
-        row = c.execute("SELECT store_id,status FROM stores WHERE store_id=?", (s.id,)).fetchone()
+        row = c.execute("SELECT store_id,status,lat,lon FROM stores WHERE store_id=?", (s.id,)).fetchone()
         if not row:
             raise HTTPException(404, "магазин не найден")
         has = c.execute("SELECT 1 FROM user_stores WHERE user_id=? AND store_id=?",
@@ -659,6 +664,10 @@ def store_select(s: StoreSel, ctx: dict = Depends(auth)):
         if s.on:
             if has:
                 return {"ok": True, "already": True}
+            pt = _user_point(c, uid, u, geo_of(c, uid))
+            radius = radius_of(c, uid)
+            if pt and row["lat"] is not None and haversine(pt[1], pt[0], row["lon"], row["lat"]) > radius:
+                raise HTTPException(409, f"магазин дальше {radius} км от вашей точки — сдвиньте точку или уменьшите радиус")
             n = c.execute("SELECT COUNT(*) n FROM user_stores WHERE user_id=?", (uid,)).fetchone()["n"]
             if n >= tar["maxStores"]:
                 raise HTTPException(409, f"лимит тарифа: {tar['maxStores']} магазинов")
@@ -702,11 +711,19 @@ def store_bulk(b: StoreBulk, ctx: dict = Depends(auth)):
         have = {r["store_id"] for r in
                 c.execute("SELECT store_id FROM user_stores WHERE user_id=?", (uid,))}
         room = max(0, tar["maxStores"] - len(have))
+        pt = _user_point(c, uid, u, geo_of(c, uid))
+        radius = radius_of(c, uid)
+        far = set()
+        if pt and b.ids:
+            ph = ",".join("?" * len(b.ids))
+            for r in c.execute(f"SELECT store_id,lat,lon FROM stores WHERE store_id IN ({ph})", tuple(b.ids)):
+                if r["lat"] is not None and haversine(pt[1], pt[0], r["lon"], r["lat"]) > radius:
+                    far.add(r["store_id"])
         added = 0
         for sid in b.ids:
             if added >= room:
                 break
-            if sid in have:
+            if sid in have or sid in far:
                 continue
             if not c.execute("SELECT 1 FROM stores WHERE store_id=?", (sid,)).fetchone():
                 continue

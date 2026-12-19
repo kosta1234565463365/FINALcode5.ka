@@ -13,7 +13,6 @@ from core import db, dbpool
 from core import config as cfg
 from bot import keyboards as kb, uifix
 from bot.sender import sender_loop
-from bot.handlers import promo
 from bot.handlers import city
 from bot.handlers import store_deals
 from bot.handlers import (fixes, start, user, owner, stores, filters, access, team, testing, tester,
@@ -79,24 +78,6 @@ async def _jobs_loop(bot):
             day = now.strftime("%Y-%m-%d")
             hm = now.strftime("%H:%M")
 
-            if hm >= "03:10" and last_ref != day:
-                last_ref = day
-                c = db.get_conn()
-                due = c.execute("""SELECT r.* FROM referrals r JOIN users u ON u.user_id=r.referred_id
-                                   WHERE r.bonus_granted_at IS NULL AND r.bonus_revoked_at IS NULL
-                                   AND u.active_until>? AND r.created_at<=?""",
-                                (db.now_ts(), db.now_ts() - cfg.REF_ACTIVE_DAYS * 86400)).fetchall()
-                for r in due:
-                    c.execute("UPDATE referrals SET bonus_granted_at=? WHERE id=?", (db.now_ts(), r["id"]))
-                    c.execute("UPDATE users SET balance=balance+? WHERE user_id=?", (cfg.REF_BONUS_RUB, r["referrer_id"]))
-                    c.execute("INSERT INTO balance_ledger (user_id,amount,op_type,ref_id,description,ts) VALUES(?,?,?,?,?,?)",
-                              (r["referrer_id"], cfg.REF_BONUS_RUB, "ref_bonus", r["id"], "бонус за друга", db.now_ts()))
-                c.commit()
-                c.close()
-                for r in due:
-                    await bot.send_message(r["referrer_id"],
-                                           f"🎉 Ваш друг оформил подписку! Вам начислено +{cfg.REF_BONUS_RUB} ₽ на баланс.")
-
             if hm >= "03:20" and last_sla != day:
                 last_sla = day
                 c = db.get_conn()
@@ -141,7 +122,6 @@ async def main() -> None:
     dp = Dispatcher()
     uifix.install(bot, dp)
     dp.include_router(uifix.router)          # отмена ввода — раньше всех
-    dp.include_router(promo.router)          # промокод 12345
     dp.include_router(fixes.router)
     dp.include_router(city.router)
     dp.include_router(store_deals.router)    # раздел скидок магазина
