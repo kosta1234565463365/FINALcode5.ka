@@ -1,0 +1,7 @@
+[Unit]
+Description=5ka watchdog — health-check API/nginx/bot и обновление DuckDNS
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/5ka_bot/scripts/watchdog.sh
